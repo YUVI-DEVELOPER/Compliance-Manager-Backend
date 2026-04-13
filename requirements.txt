@@ -1,0 +1,9 @@
+﻿fastapi
+uvicorn
+sqlalchemy
+asyncpg
+pydantic
+email-validator
+python-dotenv
+alembic
+httpx

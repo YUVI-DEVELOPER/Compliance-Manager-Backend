@@ -1,0 +1,12 @@
+
+logs
+*.log
+.vscode/
+.DS_Store
+.venv
+venv/
+venv
+.env
+logs/
+__pycache__/
+*.pyc

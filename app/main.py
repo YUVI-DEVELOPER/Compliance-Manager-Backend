@@ -1,0 +1,105 @@
+import logging
+from contextlib import asynccontextmanager
+from time import perf_counter
+
+from fastapi import FastAPI, Request
+from fastapi.middleware.cors import CORSMiddleware
+
+from app.core.config import get_settings
+from app.core.database import engine
+from app.core.db_migrations import upgrade_to_head_async
+from app.core.logging_config import configure_app_logging
+from app.routers.api_router import api_router
+
+settings = get_settings()
+configure_app_logging()
+logger = logging.getLogger("app.api")
+
+
+def _get_request_target(request: Request) -> str:
+    request_target = request.url.path
+    if request.url.query:
+        request_target = f"{request_target}?{request.url.query}"
+    return request_target
+
+
+def _get_request_context(request: Request) -> tuple[str, str, str]:
+    client_host = request.client.host if request.client is not None else "unknown"
+    route = request.scope.get("route")
+    endpoint = request.scope.get("endpoint")
+    route_path = getattr(route, "path", "-")
+    handler_name = getattr(endpoint, "__name__", "-")
+    return client_host, route_path, handler_name
+
+
+def _get_status_log_level(status_code: int) -> int:
+    if status_code >= 500:
+        return logging.ERROR
+    if status_code >= 400:
+        return logging.WARNING
+    return logging.INFO
+
+
+@asynccontextmanager
+async def lifespan(_: FastAPI):
+    if settings.RUN_MIGRATIONS_ON_STARTUP:
+        await upgrade_to_head_async()
+    yield
+    await engine.dispose()
+
+
+app = FastAPI(
+    title=settings.APP_NAME,
+    docs_url="/docs",
+    redoc_url="/redoc",
+    openapi_url="/openapi.json",
+    lifespan=lifespan,
+)
+
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["http://localhost:5173"],
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+
+@app.middleware("http")
+async def log_api_requests(request: Request, call_next):
+    started_at = perf_counter()
+    request_target = _get_request_target(request)
+
+    try:
+        response = await call_next(request)
+    except Exception:
+        duration_ms = (perf_counter() - started_at) * 1000
+        client_host, route_path, handler_name = _get_request_context(request)
+        logger.exception(
+            "api_call_failed method=%s path=%s route=%s handler=%s client=%s duration_ms=%.2f",
+            request.method,
+            request_target,
+            route_path,
+            handler_name,
+            client_host,
+            duration_ms,
+        )
+        raise
+
+    duration_ms = (perf_counter() - started_at) * 1000
+    client_host, route_path, handler_name = _get_request_context(request)
+    logger.log(
+        _get_status_log_level(response.status_code),
+        "api_call method=%s path=%s route=%s handler=%s status_code=%s duration_ms=%.2f client=%s",
+        request.method,
+        request_target,
+        route_path,
+        handler_name,
+        response.status_code,
+        duration_ms,
+        client_host,
+    )
+    return response
+
+
+app.include_router(api_router)
