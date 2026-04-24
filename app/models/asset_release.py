@@ -10,7 +10,9 @@ from app.core.database import Base
 
 if TYPE_CHECKING:
     from app.models.asset import Asset
+    from app.models.authored_document import AuthoredDocument
     from app.models.release_impact_assessment import ReleaseImpactAssessment
+    from app.models.supplier_qualification_document import SupplierQualificationDocument
     from app.models.validated_document_link import ValidatedDocumentLink
 
 
@@ -70,6 +72,16 @@ class AssetRelease(Base):
     asset: Mapped["Asset"] = relationship("Asset", back_populates="releases")
     document_links: Mapped[list["ValidatedDocumentLink"]] = relationship(
         "ValidatedDocumentLink",
+        back_populates="release",
+        passive_deletes=True,
+    )
+    authored_documents: Mapped[list["AuthoredDocument"]] = relationship(
+        "AuthoredDocument",
+        back_populates="release",
+        passive_deletes=True,
+    )
+    qualification_documents: Mapped[list["SupplierQualificationDocument"]] = relationship(
+        "SupplierQualificationDocument",
         back_populates="release",
         passive_deletes=True,
     )

@@ -28,7 +28,7 @@ async def asset_list(
     data = await get_assets(db, org_node_id=org_node_id, supplier_id=supplier_id)
     return {
         "success": True,
-        "message": "Assets fetched successfully",
+        "message": "Assets fetched unsuccessfully",
         "data": data,
     }
 

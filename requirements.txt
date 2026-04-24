@@ -7,3 +7,9 @@ email-validator
 python-dotenv
 alembic
 httpx
+python-multipart
+pdfplumber
+python-docx
+sentence-transformers
+torch
+weaviate-client

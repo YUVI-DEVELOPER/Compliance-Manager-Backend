@@ -1,0 +1,1420 @@
+{
+  "info": {
+    "name": "ValidateNow - Supplier Evaluation Module",
+    "description": "Postman collection for testing supplier evaluation APIs. Set baseUrl, asset_uuid, urs_document_id, supplier_id_1, and supplier_id_2 before running the normal flow. Destructive delete calls are kept in a separate optional folder.",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "variable": [
+    {
+      "key": "baseUrl",
+      "value": "http://localhost:8000",
+      "type": "string"
+    },
+    {
+      "key": "asset_uuid",
+      "value": "PUT_ASSET_UUID_HERE",
+      "type": "string"
+    },
+    {
+      "key": "urs_document_id",
+      "value": "PUT_APPROVED_URS_DOCUMENT_ID_HERE",
+      "type": "string"
+    },
+    {
+      "key": "supplier_id_1",
+      "value": "PUT_SUPPLIER_UUID_1_HERE",
+      "type": "string"
+    },
+    {
+      "key": "supplier_id_2",
+      "value": "PUT_SUPPLIER_UUID_2_HERE",
+      "type": "string"
+    },
+    {
+      "key": "evaluation_id",
+      "value": "",
+      "type": "string"
+    },
+    {
+      "key": "response_id_1",
+      "value": "",
+      "type": "string"
+    },
+    {
+      "key": "response_id_2",
+      "value": "",
+      "type": "string"
+    },
+    {
+      "key": "requirement_item_id_1",
+      "value": "",
+      "type": "string"
+    },
+    {
+      "key": "requirement_item_id_2",
+      "value": "",
+      "type": "string"
+    },
+    {
+      "key": "requirement_response_id_1",
+      "value": "",
+      "type": "string"
+    },
+    {
+      "key": "document_id",
+      "value": "",
+      "type": "string"
+    },
+    {
+      "key": "analysis_id",
+      "value": "",
+      "type": "string"
+    }
+  ],
+  "item": [
+    {
+      "name": "01 Evaluation Header - Draft",
+      "item": [
+        {
+          "name": "List Supplier Evaluations",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/supplier-evaluations?asset_uuid={{asset_uuid}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "supplier-evaluations"
+              ],
+              "query": [
+                {
+                  "key": "asset_uuid",
+                  "value": "{{asset_uuid}}",
+                  "disabled": false
+                },
+                {
+                  "key": "status",
+                  "value": "DRAFT",
+                  "disabled": true
+                }
+              ]
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status is 2xx', function () { pm.expect(pm.response.code).to.be.within(200, 299); });",
+                  "const json = pm.response.json();",
+                  "pm.test('Response success true', function () { pm.expect(json.success).to.eql(true); });"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Create Supplier Evaluation",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/supplier-evaluations",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "supplier-evaluations"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"evaluation_name\": \"Postman Supplier Evaluation - SCADA URS Round\",\n  \"asset_uuid\": \"{{asset_uuid}}\",\n  \"urs_document_id\": \"{{urs_document_id}}\",\n  \"supplier_ids\": [\n    \"{{supplier_id_1}}\",\n    \"{{supplier_id_2}}\"\n  ],\n  \"created_by\": \"postman\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status is 2xx', function () { pm.expect(pm.response.code).to.be.within(200, 299); });",
+                  "const json = pm.response.json();",
+                  "pm.test('Response success true', function () { pm.expect(json.success).to.eql(true); });",
+                  "if (json.data && json.data.evaluation_id) pm.collectionVariables.set('evaluation_id', json.data.evaluation_id);"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Get Supplier Evaluation Detail",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/supplier-evaluations/{{evaluation_id}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "supplier-evaluations",
+                "{{evaluation_id}}"
+              ]
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status is 2xx', function () { pm.expect(pm.response.code).to.be.within(200, 299); });",
+                  "const json = pm.response.json();",
+                  "pm.test('Response success true', function () { pm.expect(json.success).to.eql(true); });"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Update Supplier Evaluation",
+          "request": {
+            "method": "PUT",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/supplier-evaluations/{{evaluation_id}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "supplier-evaluations",
+                "{{evaluation_id}}"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"evaluation_name\": \"Postman Supplier Evaluation - Updated Name\",\n  \"modified_by\": \"postman\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status is 2xx', function () { pm.expect(pm.response.code).to.be.within(200, 299); });",
+                  "const json = pm.response.json();",
+                  "pm.test('Response success true', function () { pm.expect(json.success).to.eql(true); });"
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "02 Requirements - Must Be Draft",
+      "item": [
+        {
+          "name": "Seed Requirements From URS",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/supplier-evaluations/{{evaluation_id}}/requirements/seed",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "supplier-evaluations",
+                "{{evaluation_id}}",
+                "requirements",
+                "seed"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"created_by\": \"postman\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status is 2xx', function () { pm.expect(pm.response.code).to.be.within(200, 299); });",
+                  "const json = pm.response.json();",
+                  "pm.test('Response success true', function () { pm.expect(json.success).to.eql(true); });",
+                  "const reqs = json.data && json.data.requirements ? json.data.requirements : [];",
+                  "if (reqs[0]) pm.collectionVariables.set('requirement_item_id_1', reqs[0].requirement_item_id);",
+                  "if (reqs[1]) pm.collectionVariables.set('requirement_item_id_2', reqs[1].requirement_item_id);"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Create Requirement Manually",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/supplier-evaluations/{{evaluation_id}}/requirements",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "supplier-evaluations",
+                "{{evaluation_id}}",
+                "requirements"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"requirement_key\": \"REQ-POSTMAN-001\",\n  \"requirement_section\": \"Security\",\n  \"requirement_text\": \"The supplier system shall support role-based access control and audit trail review.\",\n  \"requirement_order\": 999,\n  \"source_reference\": \"Postman manual requirement\",\n  \"created_by\": \"postman\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status is 2xx', function () { pm.expect(pm.response.code).to.be.within(200, 299); });",
+                  "const json = pm.response.json();",
+                  "pm.test('Response success true', function () { pm.expect(json.success).to.eql(true); });",
+                  "if (json.data && json.data.requirement_item_id) pm.collectionVariables.set('requirement_item_id_1', json.data.requirement_item_id);"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Create Requirement Manually 2",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/supplier-evaluations/{{evaluation_id}}/requirements",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "supplier-evaluations",
+                "{{evaluation_id}}",
+                "requirements"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"requirement_key\": \"REQ-POSTMAN-002\",\n  \"requirement_section\": \"Backup and Recovery\",\n  \"requirement_text\": \"The supplier system shall support backup, restore, and disaster recovery procedures suitable for validated use.\",\n  \"requirement_order\": 1000,\n  \"source_reference\": \"Postman second manual requirement\",\n  \"created_by\": \"postman\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status is 2xx', function () { pm.expect(pm.response.code).to.be.within(200, 299); });",
+                  "const json = pm.response.json();",
+                  "pm.test('Response success true', function () { pm.expect(json.success).to.eql(true); });",
+                  "if (json.data && json.data.requirement_item_id) pm.collectionVariables.set('requirement_item_id_2', json.data.requirement_item_id);"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Update Requirement",
+          "request": {
+            "method": "PUT",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/evaluation-requirements/{{requirement_item_id_1}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "evaluation-requirements",
+                "{{requirement_item_id_1}}"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"requirement_key\": \"REQ-POSTMAN-001A\",\n  \"requirement_section\": \"Security / Audit Trail\",\n  \"requirement_text\": \"The supplier system shall support role-based access control and audit trail review with reviewer traceability.\",\n  \"requirement_order\": 999,\n  \"source_reference\": \"Postman updated requirement\",\n  \"modified_by\": \"postman\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status is 2xx', function () { pm.expect(pm.response.code).to.be.within(200, 299); });",
+                  "const json = pm.response.json();",
+                  "pm.test('Response success true', function () { pm.expect(json.success).to.eql(true); });"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "List Evaluation Requirements",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/supplier-evaluations/{{evaluation_id}}/requirements",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "supplier-evaluations",
+                "{{evaluation_id}}",
+                "requirements"
+              ]
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status is 2xx', function () { pm.expect(pm.response.code).to.be.within(200, 299); });",
+                  "const json = pm.response.json();",
+                  "pm.test('Response success true', function () { pm.expect(json.success).to.eql(true); });",
+                  "const reqs = Array.isArray(json.data) ? json.data : [];",
+                  "if (reqs[0]) pm.collectionVariables.set('requirement_item_id_1', reqs[0].requirement_item_id);",
+                  "if (reqs[1]) pm.collectionVariables.set('requirement_item_id_2', reqs[1].requirement_item_id);"
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "03 Supplier Responses",
+      "item": [
+        {
+          "name": "List Supplier Responses",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/supplier-evaluations/{{evaluation_id}}/responses",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "supplier-evaluations",
+                "{{evaluation_id}}",
+                "responses"
+              ]
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status is 2xx', function () { pm.expect(pm.response.code).to.be.within(200, 299); });",
+                  "const json = pm.response.json();",
+                  "pm.test('Response success true', function () { pm.expect(json.success).to.eql(true); });",
+                  "const rows = Array.isArray(json.data) ? json.data : [];",
+                  "if (rows[0]) pm.collectionVariables.set('response_id_1', rows[0].response_id);",
+                  "if (rows[1]) pm.collectionVariables.set('response_id_2', rows[1].response_id);"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Get Supplier Response Detail",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/supplier-responses/{{response_id_1}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "supplier-responses",
+                "{{response_id_1}}"
+              ]
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status is 2xx', function () { pm.expect(pm.response.code).to.be.within(200, 299); });",
+                  "const json = pm.response.json();",
+                  "pm.test('Response success true', function () { pm.expect(json.success).to.eql(true); });"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Update Supplier Response 1 Header",
+          "request": {
+            "method": "PUT",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/supplier-responses/{{response_id_1}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "supplier-responses",
+                "{{response_id_1}}"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"quotation_reference\": \"QTN-POSTMAN-001\",\n  \"notes\": \"Initial quotation and technical response received through Postman test.\",\n  \"modified_by\": \"postman\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status is 2xx', function () { pm.expect(pm.response.code).to.be.within(200, 299); });",
+                  "const json = pm.response.json();",
+                  "pm.test('Response success true', function () { pm.expect(json.success).to.eql(true); });"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Update Supplier Response 2 Header",
+          "request": {
+            "method": "PUT",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/supplier-responses/{{response_id_2}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "supplier-responses",
+                "{{response_id_2}}"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"quotation_reference\": \"QTN-POSTMAN-002\",\n  \"notes\": \"Second supplier response received through Postman test.\",\n  \"modified_by\": \"postman\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status is 2xx', function () { pm.expect(pm.response.code).to.be.within(200, 299); });",
+                  "const json = pm.response.json();",
+                  "pm.test('Response success true', function () { pm.expect(json.success).to.eql(true); });"
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "03A Optional Add Suppliers - Run Only If Evaluation Has No Responses",
+      "item": [
+        {
+          "name": "Add Supplier Responses If Not Added",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/supplier-evaluations/{{evaluation_id}}/responses",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "supplier-evaluations",
+                "{{evaluation_id}}",
+                "responses"
+              ]
+            },
+            "description": "If the evaluation was created with supplier_ids, this may return a conflict for duplicate suppliers. Use List Supplier Responses to capture existing response IDs.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"supplier_ids\": [\n    \"{{supplier_id_1}}\",\n    \"{{supplier_id_2}}\"\n  ],\n  \"created_by\": \"postman\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status is 2xx', function () { pm.expect(pm.response.code).to.be.within(200, 299); });",
+                  "const json = pm.response.json();",
+                  "pm.test('Response success true', function () { pm.expect(json.success).to.eql(true); });",
+                  "const rows = json.data && json.data.responses ? json.data.responses : [];",
+                  "if (rows[0]) pm.collectionVariables.set('response_id_1', rows[0].response_id);",
+                  "if (rows[1]) pm.collectionVariables.set('response_id_2', rows[1].response_id);"
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "04 Requirement Responses",
+      "item": [
+        {
+          "name": "Get Supplier 1 Requirement Matrix",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/supplier-responses/{{response_id_1}}/requirements",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "supplier-responses",
+                "{{response_id_1}}",
+                "requirements"
+              ]
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status is 2xx', function () { pm.expect(pm.response.code).to.be.within(200, 299); });",
+                  "const json = pm.response.json();",
+                  "pm.test('Response success true', function () { pm.expect(json.success).to.eql(true); });",
+                  "const rows = Array.isArray(json.data) ? json.data : [];",
+                  "if (rows[0] && rows[0].requirement_item_id) pm.collectionVariables.set('requirement_item_id_1', rows[0].requirement_item_id);",
+                  "if (rows[1] && rows[1].requirement_item_id) pm.collectionVariables.set('requirement_item_id_2', rows[1].requirement_item_id);",
+                  "if (rows[0] && rows[0].requirement_response_id) pm.collectionVariables.set('requirement_response_id_1', rows[0].requirement_response_id);"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Bulk Save Supplier 1 Requirement Responses",
+          "request": {
+            "method": "PUT",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/supplier-responses/{{response_id_1}}/requirements/bulk-save",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "supplier-responses",
+                "{{response_id_1}}",
+                "requirements",
+                "bulk-save"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"modified_by\": \"postman\",\n  \"items\": [\n    {\n      \"requirement_item_id\": \"{{requirement_item_id_1}}\",\n      \"fit_status\": \"MEETS\",\n      \"supplier_response_text\": \"Supplier supports the requirement with standard configuration.\",\n      \"evidence_reference\": \"Tech Response Section 1.1\",\n      \"notes\": \"Bulk save test item 1.\"\n    },\n    {\n      \"requirement_item_id\": \"{{requirement_item_id_2}}\",\n      \"fit_status\": \"PARTIALLY_MEETS\",\n      \"supplier_response_text\": \"Supplier supports this requirement with minor configuration and implementation effort.\",\n      \"evidence_reference\": \"Tech Response Section 1.2\",\n      \"notes\": \"Bulk save test item 2.\"\n    }\n  ]\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status is 2xx', function () { pm.expect(pm.response.code).to.be.within(200, 299); });",
+                  "const json = pm.response.json();",
+                  "pm.test('Response success true', function () { pm.expect(json.success).to.eql(true); });"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Get Supplier 1 Requirement Matrix After Save",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/supplier-responses/{{response_id_1}}/requirements",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "supplier-responses",
+                "{{response_id_1}}",
+                "requirements"
+              ]
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status is 2xx', function () { pm.expect(pm.response.code).to.be.within(200, 299); });",
+                  "const json = pm.response.json();",
+                  "pm.test('Response success true', function () { pm.expect(json.success).to.eql(true); });",
+                  "const rows = Array.isArray(json.data) ? json.data : [];",
+                  "const firstWithResponse = rows.find(r => r.requirement_response_id);",
+                  "if (firstWithResponse) pm.collectionVariables.set('requirement_response_id_1', firstWithResponse.requirement_response_id);"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Update Supplier 1 Requirement Response",
+          "request": {
+            "method": "PUT",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/supplier-requirement-responses/{{requirement_response_id_1}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "supplier-requirement-responses",
+                "{{requirement_response_id_1}}"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"fit_status\": \"MEETS\",\n  \"supplier_response_text\": \"Updated response: supplier confirms full support and provided traceable evidence.\",\n  \"evidence_reference\": \"Updated Evidence Ref TR-001\",\n  \"notes\": \"Updated from Postman.\",\n  \"modified_by\": \"postman\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status is 2xx', function () { pm.expect(pm.response.code).to.be.within(200, 299); });",
+                  "const json = pm.response.json();",
+                  "pm.test('Response success true', function () { pm.expect(json.success).to.eql(true); });"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Bulk Save Supplier 2 Requirement Responses",
+          "request": {
+            "method": "PUT",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/supplier-responses/{{response_id_2}}/requirements/bulk-save",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "supplier-responses",
+                "{{response_id_2}}",
+                "requirements",
+                "bulk-save"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"modified_by\": \"postman\",\n  \"items\": [\n    {\n      \"requirement_item_id\": \"{{requirement_item_id_1}}\",\n      \"fit_status\": \"PARTIALLY_MEETS\",\n      \"supplier_response_text\": \"Supplier can meet this requirement with customization.\",\n      \"evidence_reference\": \"Supplier 2 Tech Response Section 3.1\",\n      \"notes\": \"Second supplier partial fit.\"\n    },\n    {\n      \"requirement_item_id\": \"{{requirement_item_id_2}}\",\n      \"fit_status\": \"NOT_MEETS\",\n      \"supplier_response_text\": \"Supplier does not currently support this requirement.\",\n      \"evidence_reference\": \"Supplier 2 Gap Statement\",\n      \"notes\": \"Second supplier gap.\"\n    }\n  ]\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status is 2xx', function () { pm.expect(pm.response.code).to.be.within(200, 299); });",
+                  "const json = pm.response.json();",
+                  "pm.test('Response success true', function () { pm.expect(json.success).to.eql(true); });"
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "05 Supplier Documents",
+      "item": [
+        {
+          "name": "List Supplier Response Documents",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/supplier-responses/{{response_id_1}}/documents",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "supplier-responses",
+                "{{response_id_1}}",
+                "documents"
+              ]
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status is 2xx', function () { pm.expect(pm.response.code).to.be.within(200, 299); });",
+                  "const json = pm.response.json();",
+                  "pm.test('Response success true', function () { pm.expect(json.success).to.eql(true); });"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Create Supplier Response Document",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/supplier-responses/{{response_id_1}}/documents",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "supplier-responses",
+                "{{response_id_1}}",
+                "documents"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"document_type\": \"TECHNICAL_RESPONSE\",\n  \"source_system\": \"POSTMAN\",\n  \"external_document_id\": \"EXT-POSTMAN-001\",\n  \"document_name\": \"Supplier Technical Response\",\n  \"document_version\": \"1.0\",\n  \"upload_dt\": \"2026-04-16T10:00\",\n  \"access_url\": \"https://example.com/supplier-technical-response.pdf\",\n  \"source_reference\": \"Postman document metadata\",\n  \"notes\": \"Testing supplier response document metadata creation.\",\n  \"created_by\": \"postman\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status is 2xx', function () { pm.expect(pm.response.code).to.be.within(200, 299); });",
+                  "const json = pm.response.json();",
+                  "pm.test('Response success true', function () { pm.expect(json.success).to.eql(true); });",
+                  "if (json.data && json.data.document_id) pm.collectionVariables.set('document_id', json.data.document_id);"
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "06 Workflow And AI Analysis",
+      "item": [
+        {
+          "name": "Open Supplier Evaluation",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/supplier-evaluations/{{evaluation_id}}/open",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "supplier-evaluations",
+                "{{evaluation_id}}",
+                "open"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"action_by\": \"postman\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status is 2xx', function () { pm.expect(pm.response.code).to.be.within(200, 299); });",
+                  "const json = pm.response.json();",
+                  "pm.test('Response success true', function () { pm.expect(json.success).to.eql(true); });"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Submit Supplier Response 1",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/supplier-responses/{{response_id_1}}/submit",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "supplier-responses",
+                "{{response_id_1}}",
+                "submit"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"action_by\": \"postman\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status is 2xx', function () { pm.expect(pm.response.code).to.be.within(200, 299); });",
+                  "const json = pm.response.json();",
+                  "pm.test('Response success true', function () { pm.expect(json.success).to.eql(true); });"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Submit Supplier Response 2",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/supplier-responses/{{response_id_2}}/submit",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "supplier-responses",
+                "{{response_id_2}}",
+                "submit"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"action_by\": \"postman\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status is 2xx', function () { pm.expect(pm.response.code).to.be.within(200, 299); });",
+                  "const json = pm.response.json();",
+                  "pm.test('Response success true', function () { pm.expect(json.success).to.eql(true); });"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Lock Supplier Evaluation",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/supplier-evaluations/{{evaluation_id}}/lock",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "supplier-evaluations",
+                "{{evaluation_id}}",
+                "lock"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"action_by\": \"postman\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status is 2xx', function () { pm.expect(pm.response.code).to.be.within(200, 299); });",
+                  "const json = pm.response.json();",
+                  "pm.test('Response success true', function () { pm.expect(json.success).to.eql(true); });"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Run AI Evaluation Analysis",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/supplier-evaluations/{{evaluation_id}}/run-analysis",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "supplier-evaluations",
+                "{{evaluation_id}}",
+                "run-analysis"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"triggered_by\": \"postman\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status is 2xx', function () { pm.expect(pm.response.code).to.be.within(200, 299); });",
+                  "const json = pm.response.json();",
+                  "pm.test('Response success true', function () { pm.expect(json.success).to.eql(true); });",
+                  "if (json.data && json.data.analysis_id) pm.collectionVariables.set('analysis_id', json.data.analysis_id);"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Get Analysis History",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/supplier-evaluations/{{evaluation_id}}/analysis",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "supplier-evaluations",
+                "{{evaluation_id}}",
+                "analysis"
+              ]
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status is 2xx', function () { pm.expect(pm.response.code).to.be.within(200, 299); });",
+                  "const json = pm.response.json();",
+                  "pm.test('Response success true', function () { pm.expect(json.success).to.eql(true); });"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Get Latest Comparison",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/supplier-evaluations/{{evaluation_id}}/comparison",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "supplier-evaluations",
+                "{{evaluation_id}}",
+                "comparison"
+              ]
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status is 2xx', function () { pm.expect(pm.response.code).to.be.within(200, 299); });",
+                  "const json = pm.response.json();",
+                  "pm.test('Response success true', function () { pm.expect(json.success).to.eql(true); });"
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "99 Optional Destructive Cleanup - Run Manually Only",
+      "item": [
+        {
+          "name": "Delete Supplier Response Document",
+          "request": {
+            "method": "DELETE",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/supplier-response-documents/{{document_id}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "supplier-response-documents",
+                "{{document_id}}"
+              ]
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status is 2xx', function () { pm.expect(pm.response.code).to.be.within(200, 299); });",
+                  "const json = pm.response.json();",
+                  "pm.test('Response success true', function () { pm.expect(json.success).to.eql(true); });"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Delete Requirement Response",
+          "request": {
+            "method": "DELETE",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/supplier-requirement-responses/{{requirement_response_id_1}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "supplier-requirement-responses",
+                "{{requirement_response_id_1}}"
+              ]
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status is 2xx', function () { pm.expect(pm.response.code).to.be.within(200, 299); });",
+                  "const json = pm.response.json();",
+                  "pm.test('Response success true', function () { pm.expect(json.success).to.eql(true); });"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Delete Requirement",
+          "request": {
+            "method": "DELETE",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/evaluation-requirements/{{requirement_item_id_1}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "evaluation-requirements",
+                "{{requirement_item_id_1}}"
+              ]
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status is 2xx', function () { pm.expect(pm.response.code).to.be.within(200, 299); });",
+                  "const json = pm.response.json();",
+                  "pm.test('Response success true', function () { pm.expect(json.success).to.eql(true); });"
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

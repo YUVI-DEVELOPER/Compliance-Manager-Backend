@@ -9,11 +9,14 @@ from sqlalchemy.orm import Mapped, mapped_column, relationship
 from app.core.database import Base
 
 if TYPE_CHECKING:
+    from app.models.authored_document import AuthoredDocument
     from app.models.asset_finance import AssetFinance
     from app.models.asset_group_membership import AssetGroupMembership
     from app.models.asset_location import AssetLocation
     from app.models.asset_release import AssetRelease
     from app.models.org_structure import OrgStructure
+    from app.models.supplier_qualification_document import SupplierQualificationDocument
+    from app.models.supplier_evaluation import SupplierEvaluation
     from app.models.supplier import Supplier
     from app.models.validated_document_link import ValidatedDocumentLink
 
@@ -127,6 +130,27 @@ class Asset(Base):
         passive_deletes=True,
         foreign_keys="ValidatedDocumentLink.asset_id",
         primaryjoin="Asset.asset_uuid == ValidatedDocumentLink.asset_id",
+    )
+    authored_documents: Mapped[list["AuthoredDocument"]] = relationship(
+        "AuthoredDocument",
+        back_populates="asset",
+        passive_deletes=True,
+        foreign_keys="AuthoredDocument.asset_id",
+        primaryjoin="Asset.asset_uuid == AuthoredDocument.asset_id",
+    )
+    qualification_documents: Mapped[list["SupplierQualificationDocument"]] = relationship(
+        "SupplierQualificationDocument",
+        back_populates="asset",
+        passive_deletes=True,
+        foreign_keys="SupplierQualificationDocument.asset_id",
+        primaryjoin="Asset.asset_uuid == SupplierQualificationDocument.asset_id",
+    )
+    supplier_evaluations: Mapped[list["SupplierEvaluation"]] = relationship(
+        "SupplierEvaluation",
+        back_populates="asset",
+        passive_deletes=True,
+        foreign_keys="SupplierEvaluation.asset_uuid",
+        primaryjoin="Asset.asset_uuid == SupplierEvaluation.asset_uuid",
     )
     group_memberships: Mapped[list["AssetGroupMembership"]] = relationship(
         "AssetGroupMembership",

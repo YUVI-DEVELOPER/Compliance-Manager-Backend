@@ -1,0 +1,6 @@
+Asset ID,Asset Name,Asset Class,Asset Category,Asset Type,Organization Unit,Unit Code,Supplier,Owner,Lifecycle State,Criticality,Serial Number,Tag Number,Legacy ID,Manufacturer,Model
+OPM-001,opera-mini-v5,Software,Software,Software,CCT-Benglure,CCT-BE-001,Sun-macro,Stweve,Active,Class B,79768989,,,operation progs,Disallter-map
+876,Simran-enterprise,Hardware,Hardware,hardware,CCT-Benglure,CCT-BE-001,Ninja-claudes,Yuvaraj,Archived,Class A,8666969696,1,232343,Yuvaraj,Vagen
+Go-se-2001,Google Server,Hardware,Hardware,hardware,Cloud Champ Technologies,CCT-001,Dongly_Enterprices,sundar pechai,Active,Class B,299922P8,,,Google,GC72
+Ninja-001,Ninja Server,Hardware,Hardware,hardware,Prana-Bengluru,PLS-BENGLURU,Dongly_Enterprices,Jibumba,Active,Class B,9798976,,,NijaHatori,cinchan
+AST-ROUTER-001,Cisco Router 2900,Hardware,Software,Software,Rudhra Group,RIS-001,Cisco Systems India Pvt Ltd,Network Team,Active,Class A,SN-ROUTER-001,324,1312,Cisco,2901

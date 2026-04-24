@@ -1,15 +1,19 @@
 import logging
+import asyncio
 from contextlib import asynccontextmanager
+from pathlib import Path
 from time import perf_counter
 
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.staticfiles import StaticFiles
 
 from app.core.config import get_settings
 from app.core.database import engine
 from app.core.db_migrations import upgrade_to_head_async
 from app.core.logging_config import configure_app_logging
 from app.routers.api_router import api_router
+from app.services.document_vectorization_service import process_queued_document_vectorizations_background
 
 settings = get_settings()
 configure_app_logging()
@@ -44,8 +48,15 @@ def _get_status_log_level(status_code: int) -> int:
 async def lifespan(_: FastAPI):
     if settings.RUN_MIGRATIONS_ON_STARTUP:
         await upgrade_to_head_async()
-    yield
-    await engine.dispose()
+    vectorization_resume_task = None
+    if settings.DOCUMENT_VECTORIZATION_ENABLED and settings.DOCUMENT_VECTORIZATION_RESUME_ON_STARTUP:
+        vectorization_resume_task = asyncio.create_task(process_queued_document_vectorizations_background())
+    try:
+        yield
+    finally:
+        if vectorization_resume_task is not None and not vectorization_resume_task.done():
+            vectorization_resume_task.cancel()
+        await engine.dispose()
 
 
 app = FastAPI(
@@ -56,9 +67,18 @@ app = FastAPI(
     lifespan=lifespan,
 )
 
+upload_dir = Path(settings.FILE_UPLOAD_DIR)
+upload_dir.mkdir(parents=True, exist_ok=True)
+app.mount("/uploads", StaticFiles(directory=str(upload_dir)), name="uploads")
+
+file_storage_dir = Path(settings.FILE_STORAGE_DIR)
+file_storage_dir.mkdir(parents=True, exist_ok=True)
+app.mount("/filestorage", StaticFiles(directory=str(file_storage_dir)), name="filestorage")
+
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["http://localhost:5173"],
+    allow_origins=settings.CORS_ORIGINS,
+    allow_origin_regex=settings.CORS_ALLOW_ORIGIN_REGEX,
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],

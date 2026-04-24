@@ -5,7 +5,12 @@ from app.models.asset_group_membership import AssetGroupMembership
 from app.models.asset_location import AssetLocation
 from app.models.asset_release import AssetRelease
 from app.models.asset_spec import AssetSpec
+from app.models.evaluation_requirement_item import EvaluationRequirementItem
+from app.models.authored_document import AuthoredDocument
+from app.models.authored_document_review_action import AuthoredDocumentReviewAction
 from app.models.audit_log import AuditLog
+from app.models.document_template import DocumentTemplate
+from app.models.document_vectorization_job import DocumentVectorizationJob
 from app.models.lookup_master import LookupMaster
 from app.models.lookup_value import LookupValue
 from app.models.org_entity_role_assignment import OrgEntityRoleAssignment
@@ -14,9 +19,18 @@ from app.models.org_role_action import OrgRoleAction
 from app.models.org_structure import OrgStructure
 from app.models.release_impact_assessment import ReleaseImpactAssessment
 from app.models.supplier import Supplier
+from app.models.supplier_comparison_summary import SupplierComparisonSummary
+from app.models.supplier_evaluation_analysis import SupplierEvaluationAnalysis
+from app.models.supplier_evaluation import SupplierEvaluation
+from app.models.supplier_evaluation_response import SupplierEvaluationResponse
+from app.models.supplier_requirement_analysis import SupplierRequirementAnalysis
+from app.models.supplier_requirement_response import SupplierRequirementResponse
+from app.models.supplier_qualification_document import SupplierQualificationDocument
+from app.models.supplier_qualification_document_action import SupplierQualificationDocumentAction
+from app.models.supplier_response_document import SupplierResponseDocument
 from app.models.validated_document_link import ValidatedDocumentLink
-
-__all__ = [
+from app.models.app_user import AppUser
+__all__ = [ 
     "Asset",
     "AssetFinance",
     "AssetGroup",
@@ -24,7 +38,12 @@ __all__ = [
     "AssetLocation",
     "AssetRelease",
     "AssetSpec",
+    "EvaluationRequirementItem",
+    "AuthoredDocument",
+    "AuthoredDocumentReviewAction",
     "AuditLog",
+    "DocumentTemplate",
+    "DocumentVectorizationJob",
     "LookupMaster",
     "LookupValue",
     "OrgEntityRoleAssignment",
@@ -33,5 +52,15 @@ __all__ = [
     "OrgStructure",
     "ReleaseImpactAssessment",
     "Supplier",
+    "SupplierComparisonSummary",
+    "SupplierEvaluationAnalysis",
+    "SupplierEvaluation",
+    "SupplierEvaluationResponse",
+    "SupplierRequirementAnalysis",
+    "SupplierRequirementResponse",
+    "SupplierQualificationDocument",
+    "SupplierQualificationDocumentAction",
+    "SupplierResponseDocument",
     "ValidatedDocumentLink",
+    "AppUser",
 ]

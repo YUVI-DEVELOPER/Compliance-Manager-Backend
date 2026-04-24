@@ -1,0 +1,6 @@
+Asset ID,Asset Name,Asset Class,Asset Type,Asset Owner,Organization,Supplier,Status,Criticality,Value
+AST-ROUTER-001,Cisco Router 2900,Document,Software,Network Team,Rudhra Group,RIS_Enterprices,Active,Class A,"INR 2,500.75"
+Go-se-2001,Google Server,Hardware,hardware,sundar pechai,Cloud Champ Technologies,Dongly_Enterprices,Active,Class B,"INR 2,000"
+Ninja-001,Ninja Server,Hardware,hardware,Jibumba,Prana-Bengluru,Dongly_Enterprices,Active,Class B,"USD 2,500"
+OPM-001,opera-mini-v5,Software,Software,Stweve,CCT-Benglure,Sun-macro,Active,Class B,"INR 2,000"
+876,Simran-enterprise,Hardware,hardware,Yuvaraj,CCT-Benglure,Ninja-claudes,Archived,Class A,"GBP 23,390"

@@ -11,6 +11,7 @@ from app.core.database import Base
 if TYPE_CHECKING:
     from app.models.asset import Asset
     from app.models.asset_release import AssetRelease
+    from app.models.document_vectorization_job import DocumentVectorizationJob
 
 
 class ValidatedDocumentLink(Base):
@@ -23,6 +24,7 @@ class ValidatedDocumentLink(Base):
         Index("idx_validated_document_link_asset_id", "asset_id"),
         Index("idx_validated_document_link_release_id", "release_id"),
         Index("idx_validated_document_link_source_system", "source_system"),
+        Index("idx_validated_document_link_document_type", "document_type"),
         Index("idx_validated_document_link_external_document_id", "external_document_id"),
         Index(
             "uq_vdl_asset_ext_doc",
@@ -59,6 +61,7 @@ class ValidatedDocumentLink(Base):
         nullable=True,
     )
     source_system: Mapped[str] = mapped_column(String(50), nullable=False)
+    document_type: Mapped[str | None] = mapped_column(String(50), nullable=True)
     external_document_id: Mapped[str] = mapped_column(String(150), nullable=False)
     document_name: Mapped[str] = mapped_column(String(250), nullable=False)
     document_version: Mapped[str] = mapped_column(String(50), nullable=False)
@@ -73,3 +76,8 @@ class ValidatedDocumentLink(Base):
 
     asset: Mapped["Asset | None"] = relationship("Asset", back_populates="document_links")
     release: Mapped["AssetRelease | None"] = relationship("AssetRelease", back_populates="document_links")
+    vectorization_job: Mapped["DocumentVectorizationJob | None"] = relationship(
+        "DocumentVectorizationJob",
+        back_populates="document_link",
+        uselist=False,
+    )
