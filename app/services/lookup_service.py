@@ -2,7 +2,7 @@ import re
 from datetime import UTC, datetime
 
 from fastapi import HTTPException, status
-from sqlalchemy import Select, and_, func, select
+from sqlalchemy import Select, func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -129,19 +129,22 @@ async def _has_active_values(db: AsyncSession, lookup_id: int) -> bool:
 
 
 def _master_query(active_only: bool) -> Select[tuple[LookupMaster]]:
+    active_value_counts = (
+        select(
+            LookupValue.lookup_id,
+            func.count(LookupValue.id).label("valueCount"),
+        )
+        .where(LookupValue.is_active.is_(True))
+        .group_by(LookupValue.lookup_id)
+        .subquery()
+    )
+
     stmt = (
         select(
             LookupMaster,
-            func.count(LookupValue.id).label("valueCount")
+            func.coalesce(active_value_counts.c.valueCount, 0).label("valueCount"),
         )
-        .outerjoin(
-            LookupValue,
-            and_(
-                LookupValue.lookup_id == LookupMaster.id,
-                LookupValue.is_active.is_(True)
-            )
-        )
-        .group_by(LookupMaster.id)
+        .outerjoin(active_value_counts, active_value_counts.c.lookup_id == LookupMaster.id)
     )
     if active_only:
         stmt = stmt.where(LookupMaster.is_active.is_(True))

@@ -123,3 +123,14 @@ async def log_api_requests(request: Request, call_next):
 
 
 app.include_router(api_router)
+
+
+if __name__ == "__main__":
+    import uvicorn
+
+    uvicorn.run(
+        "app.main:app",
+        host=settings.API_HOST,
+        port=settings.API_PORT,
+        reload=settings.APP_ENV != "production",
+    )

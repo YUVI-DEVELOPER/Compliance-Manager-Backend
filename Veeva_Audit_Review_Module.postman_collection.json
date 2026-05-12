@@ -1,0 +1,2333 @@
+{
+  "info": {
+    "_postman_id": "c7c9e9e5-5cf4-4c44-98fb-9f5fb8d0a9f1",
+    "name": "Compliance Manager - Veeva Audit Review Module",
+    "description": "Postman collection for testing the Compliance Manager audit review APIs that extract Veeva Vault audit trail records through the local Veeva MCP server. Run the requests from top to bottom. The create-job request saves job_id automatically for the following requests.",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "variable": [
+    {
+      "key": "base_url",
+      "value": "http://127.0.0.1:8000",
+      "type": "string"
+    },
+    {
+      "key": "mcp_url",
+      "value": "http://127.0.0.1:8010",
+      "type": "string"
+    },
+    {
+      "key": "asset_id",
+      "value": "60b4f5e2-d2b9-4e99-94d8-48cf234e3612",
+      "type": "string"
+    },
+    {
+      "key": "job_id",
+      "value": "",
+      "type": "string"
+    },
+    {
+      "key": "report_id",
+      "value": "",
+      "type": "string"
+    },
+    {
+      "key": "schedule_id",
+      "value": "",
+      "type": "string"
+    },
+    {
+      "key": "schedule_run_id",
+      "value": "",
+      "type": "string"
+    },
+    {
+      "key": "scheduled_job_id",
+      "value": "",
+      "type": "string"
+    },
+    {
+      "key": "scheduled_report_id",
+      "value": "",
+      "type": "string"
+    },
+    {
+      "key": "reject_job_id",
+      "value": "",
+      "type": "string"
+    },
+    {
+      "key": "reject_report_id",
+      "value": "",
+      "type": "string"
+    },
+    {
+      "key": "review_start_dt",
+      "value": "2026-04-01T00:00:00Z",
+      "type": "string"
+    },
+    {
+      "key": "review_end_dt",
+      "value": "2026-04-25T00:00:00Z",
+      "type": "string"
+    },
+    {
+      "key": "audit_trail_type",
+      "value": "login_audit_trail",
+      "type": "string"
+    },
+    {
+      "key": "veeva_instance_name",
+      "value": "Veeva Quality Vault",
+      "type": "string"
+    },
+    {
+      "key": "veeva_app_name",
+      "value": "QualityDocs",
+      "type": "string"
+    },
+    {
+      "key": "vault_dns",
+      "value": "sb-anthembio-anthem-sbx-2.veevavault.com",
+      "type": "string"
+    },
+    {
+      "key": "requested_by",
+      "value": "postman@test.local",
+      "type": "string"
+    },
+    {
+      "key": "business_timezone",
+      "value": "Asia/Kolkata",
+      "type": "string"
+    },
+    {
+      "key": "business_start_hour",
+      "value": "9",
+      "type": "string"
+    },
+    {
+      "key": "business_end_hour",
+      "value": "18",
+      "type": "string"
+    },
+    {
+      "key": "notification_id",
+      "value": "",
+      "type": "string"
+    }
+  ],
+  "item": [
+    {
+      "name": "Readiness Checks",
+      "item": [
+        {
+          "name": "MCP Health Check",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('MCP server is reachable', function () {",
+                  "  pm.expect(pm.response.code).to.eql(200);",
+                  "});",
+                  "const json = pm.response.json();",
+                  "pm.test('MCP health response is successful', function () {",
+                  "  pm.expect(json.success).to.eql(true);",
+                  "  pm.expect(json.data.capabilities).to.include('get_veeva_audit_trail');",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{mcp_url}}/health"
+          },
+          "response": []
+        },
+        {
+          "name": "MCP Veeva Login Test",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Login test returns 200', function () {",
+                  "  pm.expect(pm.response.code).to.eql(200);",
+                  "});",
+                  "const json = pm.response.json();",
+                  "pm.test('Veeva login succeeds without exposing session id', function () {",
+                  "  pm.expect(json.success).to.eql(true);",
+                  "  pm.expect(JSON.stringify(json)).to.not.include('sessionId');",
+                  "  pm.expect(JSON.stringify(json)).to.not.include('session_id');",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [],
+            "url": "{{mcp_url}}/tools/veeva_login_test"
+          },
+          "response": []
+        },
+        {
+          "name": "MCP Get Veeva Audit Types",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Audit types request succeeds', function () {",
+                  "  pm.expect(pm.response.code).to.eql(200);",
+                  "});",
+                  "const json = pm.response.json();",
+                  "pm.test('Audit types include configured audit trail type', function () {",
+                  "  pm.expect(json.success).to.eql(true);",
+                  "  const names = (json.data.audit_trail_types || []).map((item) => item.name);",
+                  "  pm.expect(names).to.include(pm.collectionVariables.get('audit_trail_type') || pm.variables.get('audit_trail_type'));",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [],
+            "url": "{{mcp_url}}/tools/get_veeva_audit_types"
+          },
+          "response": []
+        },
+        {
+          "name": "Compliance Manager OpenAPI Check",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Backend OpenAPI is reachable', function () {",
+                  "  pm.expect(pm.response.code).to.eql(200);",
+                  "});",
+                  "const json = pm.response.json();",
+                  "pm.test('Audit review routes are registered', function () {",
+                  "  pm.expect(json.paths).to.have.property('/asset/{asset_id}/audit-review-jobs');",
+                  "  pm.expect(json.paths).to.have.property('/audit-review-jobs/{job_id}/extract');",
+                  "  pm.expect(json.paths).to.have.property('/audit-review-jobs/{job_id}/records');",
+                  "  pm.expect(json.paths).to.have.property('/audit-review-jobs/{job_id}/generate-report');",
+                  "  pm.expect(json.paths).to.have.property('/audit-review-reports/{report_id}');",
+                  "  pm.expect(json.paths).to.have.property('/audit-review-reports/{report_id}/generate-ai-summary');",
+                  "  pm.expect(json.paths).to.have.property('/audit-review-reports/{report_id}/ai-summary');",
+                  "  pm.expect(json.paths['/audit-review-reports/{report_id}/ai-summary']).to.have.property('delete');",
+                  "  pm.expect(json.paths).to.have.property('/audit-review-reports/{report_id}/submit-review');",
+                  "  pm.expect(json.paths).to.have.property('/audit-review-reports/{report_id}/approve');",
+                  "  pm.expect(json.paths).to.have.property('/audit-review-reports/{report_id}/reject');",
+                  "  pm.expect(json.paths).to.have.property('/audit-review-reports/{report_id}/download-pdf');",
+                  "  pm.expect(json.paths).to.have.property('/audit-review-reports/{report_id}/preview-html');",
+                  "  pm.expect(json.paths).to.have.property('/asset/{asset_id}/audit-review-reports');",
+                  "  pm.expect(json.paths).to.have.property('/asset/{asset_id}/audit-review-notifications');",
+                  "  pm.expect(json.paths).to.have.property('/audit-review-notifications/{notification_id}/dismiss');",
+                  "  pm.expect(json.paths).to.have.property('/audit-review-notifications/{notification_id}/send');",
+                  "  pm.expect(json.paths).to.have.property('/audit-review-reports/{report_id}/send-notifications');",
+                  "  pm.expect(json.paths).to.have.property('/audit-review-reports/{report_id}/notifications');",
+                  "  pm.expect(json.paths).to.have.property('/audit-review-reports/{report_id}/prepare-notifications');",
+                  "  pm.expect(json.paths).to.have.property('/asset/{asset_id}/audit-review-schedules');",
+                  "  pm.expect(json.paths).to.have.property('/audit-review-schedules/{schedule_id}');",
+                  "  pm.expect(json.paths).to.have.property('/audit-review-schedules/{schedule_id}/run-now');",
+                  "  pm.expect(json.paths).to.have.property('/audit-review-scheduler/run-due');",
+                  "  pm.expect(json.paths).to.have.property('/audit-review-schedules/{schedule_id}/runs');",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{base_url}}/openapi.json"
+          },
+          "response": []
+        },
+        {
+          "name": "List Assets Helper",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Assets request succeeds', function () {",
+                  "  pm.expect(pm.response.code).to.eql(200);",
+                  "});",
+                  "const json = pm.response.json();",
+                  "pm.test('Assets are returned', function () {",
+                  "  pm.expect(json.success).to.eql(true);",
+                  "  pm.expect(json.data).to.be.an('array');",
+                  "});",
+                  "const activeAsset = (json.data || []).find((asset) => asset.asset_status === 'ACTIVE') || (json.data || [])[0];",
+                  "if (activeAsset && activeAsset.asset_uuid) {",
+                  "  pm.collectionVariables.set('asset_id', activeAsset.asset_uuid);",
+                  "  pm.environment.set('asset_id', activeAsset.asset_uuid);",
+                  "}"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{base_url}}/asset"
+          },
+          "response": []
+        }
+      ]
+    },
+    {
+      "name": "Audit Review Flow",
+      "item": [
+        {
+          "name": "Create Audit Review Job",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Create job returns 201', function () {",
+                  "  pm.expect(pm.response.code).to.eql(201);",
+                  "});",
+                  "const json = pm.response.json();",
+                  "pm.test('Create job response is successful', function () {",
+                  "  pm.expect(json.success).to.eql(true);",
+                  "  pm.expect(json.data).to.have.property('job_id');",
+                  "  pm.expect(json.data.status).to.eql('CREATED');",
+                  "});",
+                  "if (json && json.data && json.data.job_id) {",
+                  "  pm.collectionVariables.set('job_id', json.data.job_id);",
+                  "  pm.environment.set('job_id', json.data.job_id);",
+                  "}"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"review_start_dt\": \"{{review_start_dt}}\",\n  \"review_end_dt\": \"{{review_end_dt}}\",\n  \"audit_trail_type\": \"{{audit_trail_type}}\",\n  \"veeva_instance_name\": \"{{veeva_instance_name}}\",\n  \"veeva_app_name\": \"{{veeva_app_name}}\",\n  \"vault_dns\": \"{{vault_dns}}\",\n  \"requested_by\": \"{{requested_by}}\"\n}"
+            },
+            "url": "{{base_url}}/asset/{{asset_id}}/audit-review-jobs"
+          },
+          "response": []
+        },
+        {
+          "name": "List Audit Review Jobs For Asset",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('List jobs returns 200', function () {",
+                  "  pm.expect(pm.response.code).to.eql(200);",
+                  "});",
+                  "const json = pm.response.json();",
+                  "pm.test('List jobs response contains an array', function () {",
+                  "  pm.expect(json.success).to.eql(true);",
+                  "  pm.expect(json.data).to.be.an('array');",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{base_url}}/asset/{{asset_id}}/audit-review-jobs"
+          },
+          "response": []
+        },
+        {
+          "name": "Get Audit Review Job Details",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Get job returns 200', function () {",
+                  "  pm.expect(pm.response.code).to.eql(200);",
+                  "});",
+                  "const json = pm.response.json();",
+                  "pm.test('Job details match saved job id', function () {",
+                  "  pm.expect(json.success).to.eql(true);",
+                  "  pm.expect(json.data.job_id).to.eql(pm.collectionVariables.get('job_id') || pm.environment.get('job_id'));",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{base_url}}/audit-review-jobs/{{job_id}}"
+          },
+          "response": []
+        },
+        {
+          "name": "Extract Audit Trail Records Through Veeva MCP",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Extract returns 200', function () {",
+                  "  pm.expect(pm.response.code).to.eql(200);",
+                  "});",
+                  "const json = pm.response.json();",
+                  "pm.test('Extraction completed', function () {",
+                  "  pm.expect(json.success).to.eql(true);",
+                  "  pm.expect(json.data.status).to.eql('EXTRACTED');",
+                  "  pm.expect(json.data.record_count).to.be.a('number');",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [],
+            "url": "{{base_url}}/audit-review-jobs/{{job_id}}/extract"
+          },
+          "response": []
+        },
+        {
+          "name": "Get Stored Audit Trail Records",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Get records returns 200', function () {",
+                  "  pm.expect(pm.response.code).to.eql(200);",
+                  "});",
+                  "const json = pm.response.json();",
+                  "pm.test('Records response contains an array and hides raw payload by default', function () {",
+                  "  pm.expect(json.success).to.eql(true);",
+                  "  pm.expect(json.data).to.be.an('array');",
+                  "  if (json.data.length > 0) {",
+                  "    pm.expect(json.data[0]).to.not.have.property('raw_payload_json');",
+                  "  }",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/audit-review-jobs/{{job_id}}/records?include_raw=false",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "audit-review-jobs",
+                "{{job_id}}",
+                "records"
+              ],
+              "query": [
+                {
+                  "key": "include_raw",
+                  "value": "false"
+                }
+              ]
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "Get Stored Audit Trail Records With Raw Payload",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Get raw records returns 200', function () {",
+                  "  pm.expect(pm.response.code).to.eql(200);",
+                  "});",
+                  "const json = pm.response.json();",
+                  "pm.test('Raw records response contains an array', function () {",
+                  "  pm.expect(json.success).to.eql(true);",
+                  "  pm.expect(json.data).to.be.an('array');",
+                  "  if (json.data.length > 0) {",
+                  "    pm.expect(json.data[0]).to.not.have.property('raw_payload_json');",
+                  "  }",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/audit-review-jobs/{{job_id}}/records?include_raw=true",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "audit-review-jobs",
+                "{{job_id}}",
+                "records"
+              ],
+              "query": [
+                {
+                  "key": "include_raw",
+                  "value": "true"
+                }
+              ]
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "Get Audit Review Job Details After Extraction",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Get extracted job returns 200', function () {",
+                  "  pm.expect(pm.response.code).to.eql(200);",
+                  "});",
+                  "const json = pm.response.json();",
+                  "pm.test('Job has extraction summary', function () {",
+                  "  pm.expect(json.success).to.eql(true);",
+                  "  pm.expect(json.data.status).to.eql('EXTRACTED');",
+                  "  pm.expect(json.data.extraction_summary_json).to.have.property('record_count');",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{base_url}}/audit-review-jobs/{{job_id}}"
+          },
+          "response": []
+        },
+        {
+          "name": "Analyze Audit Review Job",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Analyze returns 200', function () {",
+                  "  pm.expect(pm.response.code).to.eql(200);",
+                  "});",
+                  "const json = pm.response.json();",
+                  "pm.test('Analysis completed with score and rating', function () {",
+                  "  pm.expect(json.success).to.eql(true);",
+                  "  pm.expect(json.data.status).to.eql('ANALYZED');",
+                  "  pm.expect(json.data.overall_score).to.be.a('number');",
+                  "  pm.expect(json.data.rating).to.be.a('string');",
+                  "  pm.expect(json.data.score_breakdown).to.be.an('array');",
+                  "  const codes = json.data.score_breakdown.map((item) => item.check_code);",
+                  "  const expectedCodes = ['MISSING_TIMESTAMP', 'MISSING_USER_ID', 'RECORD_ADDITION_TRACEABILITY', 'MODIFICATION_CAPTURE_OLD_NEW_VALUES', 'DELETE_ACTION', 'OFF_HOURS_ACTIVITY', 'PERMISSION_ACCESS_CHANGE', 'CONFIGURATION_SYSTEM_CHANGE', 'DATA_EXPORT_LOGGING', 'AUDIT_TRAIL_COMPLETENESS'];",
+                  "  expectedCodes.forEach((code) => pm.expect(codes).to.include(code));",
+                  "  pm.expect(json.data.score_breakdown.length).to.eql(expectedCodes.length);",
+                  "  pm.collectionVariables.set('analysis_total_findings', String(json.data.total_findings));",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"business_timezone\": \"{{business_timezone}}\",\n  \"business_start_hour\": {{business_start_hour}},\n  \"business_end_hour\": {{business_end_hour}}\n}"
+            },
+            "url": "{{base_url}}/audit-review-jobs/{{job_id}}/analyze"
+          },
+          "response": []
+        },
+        {
+          "name": "Get Audit Review Findings",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Get findings returns 200', function () {",
+                  "  pm.expect(pm.response.code).to.eql(200);",
+                  "});",
+                  "const json = pm.response.json();",
+                  "pm.test('Findings are safe and traceable', function () {",
+                  "  pm.expect(json.success).to.eql(true);",
+                  "  pm.expect(json.data).to.be.an('array');",
+                  "  if (json.data.length > 0) {",
+                  "    pm.expect(json.data[0]).to.have.property('primary_record_id');",
+                  "    pm.expect(json.data[0]).to.have.property('check_code');",
+                  "    pm.expect(json.data[0]).to.have.property('evidence_json');",
+                  "    pm.expect(JSON.stringify(json.data[0])).to.not.include('raw_payload_json');",
+                  "  }",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/audit-review-jobs/{{job_id}}/findings?limit=100",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "audit-review-jobs",
+                "{{job_id}}",
+                "findings"
+              ],
+              "query": [
+                {
+                  "key": "limit",
+                  "value": "100"
+                }
+              ]
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "Get HIGH Findings Helper",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/audit-review-jobs/{{job_id}}/findings?severity=HIGH&limit=100",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "audit-review-jobs",
+                "{{job_id}}",
+                "findings"
+              ],
+              "query": [
+                {
+                  "key": "severity",
+                  "value": "HIGH"
+                },
+                {
+                  "key": "limit",
+                  "value": "100"
+                }
+              ]
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "Get Missing User ID Findings Helper",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/audit-review-jobs/{{job_id}}/findings?check_code=MISSING_USER_ID&limit=100",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "audit-review-jobs",
+                "{{job_id}}",
+                "findings"
+              ],
+              "query": [
+                {
+                  "key": "check_code",
+                  "value": "MISSING_USER_ID"
+                },
+                {
+                  "key": "limit",
+                  "value": "100"
+                }
+              ]
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "Get New Checklist Findings Helper",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('New checklist finding filter returns 200', function () {",
+                  "  pm.expect(pm.response.code).to.eql(200);",
+                  "});",
+                  "const json = pm.response.json();",
+                  "pm.test('New checklist finding filter is supported', function () {",
+                  "  pm.expect(json.success).to.eql(true);",
+                  "  pm.expect(json.data).to.be.an('array');",
+                  "  json.data.forEach((finding) => pm.expect(finding.check_code).to.eql('RECORD_ADDITION_TRACEABILITY'));",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/audit-review-jobs/{{job_id}}/findings?check_code=RECORD_ADDITION_TRACEABILITY&limit=100",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "audit-review-jobs",
+                "{{job_id}}",
+                "findings"
+              ],
+              "query": [
+                {
+                  "key": "check_code",
+                  "value": "RECORD_ADDITION_TRACEABILITY"
+                },
+                {
+                  "key": "limit",
+                  "value": "100"
+                }
+              ]
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "Get Audit Review Scores",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Get scores returns 200', function () {",
+                  "  pm.expect(pm.response.code).to.eql(200);",
+                  "});",
+                  "const json = pm.response.json();",
+                  "pm.test('Scores include ten checks and OVERALL row', function () {",
+                  "  pm.expect(json.success).to.eql(true);",
+                  "  pm.expect(json.data).to.be.an('array');",
+                  "  const codes = json.data.map((item) => item.check_code);",
+                  "  const expectedCodes = ['MISSING_TIMESTAMP', 'MISSING_USER_ID', 'RECORD_ADDITION_TRACEABILITY', 'MODIFICATION_CAPTURE_OLD_NEW_VALUES', 'DELETE_ACTION', 'OFF_HOURS_ACTIVITY', 'PERMISSION_ACCESS_CHANGE', 'CONFIGURATION_SYSTEM_CHANGE', 'DATA_EXPORT_LOGGING', 'AUDIT_TRAIL_COMPLETENESS'];",
+                  "  expectedCodes.forEach((code) => pm.expect(codes).to.include(code));",
+                  "  pm.expect(codes).to.include('OVERALL');",
+                  "  pm.expect(json.data.length).to.eql(expectedCodes.length + 1);",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{base_url}}/audit-review-jobs/{{job_id}}/scores"
+          },
+          "response": []
+        },
+        {
+          "name": "Get Audit Review Job Details After Analysis",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Get analyzed job returns 200', function () {",
+                  "  pm.expect(pm.response.code).to.eql(200);",
+                  "});",
+                  "const json = pm.response.json();",
+                  "pm.test('Job details include analysis summary', function () {",
+                  "  pm.expect(json.success).to.eql(true);",
+                  "  pm.expect(json.data.status).to.eql('ANALYZED');",
+                  "  pm.expect(json.data).to.have.property('finding_count');",
+                  "  pm.expect(json.data).to.have.property('overall_score');",
+                  "  pm.expect(json.data).to.have.property('rating');",
+                  "  pm.expect(json.data.analysis_summary_json).to.have.property('score_breakdown');",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{base_url}}/audit-review-jobs/{{job_id}}"
+          },
+          "response": []
+        },
+        {
+          "name": "Re-run Analyze Audit Review Job",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Re-run analyze returns 200', function () {",
+                  "  pm.expect(pm.response.code).to.eql(200);",
+                  "});",
+                  "const json = pm.response.json();",
+                  "pm.test('Re-run analysis remains ANALYZED', function () {",
+                  "  pm.expect(json.success).to.eql(true);",
+                  "  pm.expect(json.data.status).to.eql('ANALYZED');",
+                  "  const previousTotal = Number(pm.collectionVariables.get('analysis_total_findings'));",
+                  "  if (!Number.isNaN(previousTotal)) {",
+                  "    pm.expect(json.data.total_findings).to.eql(previousTotal);",
+                  "  }",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"business_timezone\": \"{{business_timezone}}\",\n  \"business_start_hour\": {{business_start_hour}},\n  \"business_end_hour\": {{business_end_hour}}\n}"
+            },
+            "url": "{{base_url}}/audit-review-jobs/{{job_id}}/analyze"
+          },
+          "response": []
+        },
+        {
+          "name": "Generate Draft Audit Review Report",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Generate report returns 200', function () {",
+                  "  pm.expect(pm.response.code).to.eql(200);",
+                  "});",
+                  "const json = pm.response.json();",
+                  "pm.test('Draft report generated', function () {",
+                  "  pm.expect(json.success).to.eql(true);",
+                  "  pm.expect(json.data).to.have.property('report_id');",
+                  "  pm.expect(json.data.status).to.eql('DRAFT');",
+                  "  pm.expect(json.data.overall_score).to.be.a('number');",
+                  "  pm.expect(json.data.rating).to.be.a('string');",
+                  "  pm.expect(json.data.report_summary).to.have.property('total_records_reviewed');",
+                  "});",
+                  "pm.test('Report generation response is safe', function () {",
+                  "  const text = JSON.stringify(json);",
+                  "  pm.expect(text).to.not.include('raw_payload_json');",
+                  "  pm.expect(text).to.not.include('sessionId');",
+                  "  pm.expect(text).to.not.include('session_id');",
+                  "});",
+                  "if (json && json.data && json.data.report_id) {",
+                  "  pm.collectionVariables.set('report_id', json.data.report_id);",
+                  "  pm.environment.set('report_id', json.data.report_id);",
+                  "}"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [],
+            "url": "{{base_url}}/audit-review-jobs/{{job_id}}/generate-report"
+          },
+          "response": []
+        },
+        {
+          "name": "Get Draft Audit Review Report",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Get report returns 200', function () {",
+                  "  pm.expect(pm.response.code).to.eql(200);",
+                  "});",
+                  "const json = pm.response.json();",
+                  "pm.test('Report detail includes JSON and markdown', function () {",
+                  "  pm.expect(json.success).to.eql(true);",
+                  "  pm.expect(json.data.report_id).to.eql(pm.collectionVariables.get('report_id') || pm.environment.get('report_id'));",
+                  "  pm.expect(json.data.status).to.eql('DRAFT');",
+                  "  pm.expect(json.data.report_json).to.have.property('title');",
+                  "  pm.expect(json.data.report_json.execution_summary).to.have.property('overall_score');",
+                  "  pm.expect(json.data.report_markdown).to.be.a('string');",
+                  "  pm.expect(json.data.report_markdown).to.include('# Veeva Audit Trail Periodic Review Report');",
+                  "  pm.collectionVariables.set('report_status_before_ai', json.data.status);",
+                  "  pm.collectionVariables.set('report_score_before_ai', String(json.data.overall_score));",
+                  "  pm.collectionVariables.set('report_rating_before_ai', json.data.rating);",
+                  "  const expectedChecks = ['Timestamp Integrity', 'User Attribution', 'Record Addition Traceability', 'Modification Old/New Value Capture', 'Delete Actions', 'Off-hours Activity', 'Permission / Access Changes', 'Configuration / System Changes', 'Data Export Logging', 'Audit Trail Completeness'];",
+                  "  pm.expect(json.data.report_json.check_summary.length).to.eql(expectedChecks.length);",
+                  "  expectedChecks.forEach((checkName) => pm.expect(json.data.report_markdown).to.include(checkName));",
+                  "});",
+                  "pm.test('Report detail does not expose raw payload or sessions', function () {",
+                  "  const text = JSON.stringify(json);",
+                  "  pm.expect(text).to.not.include('raw_payload_json');",
+                  "  pm.expect(text).to.not.include('sessionId');",
+                  "  pm.expect(text).to.not.include('session_id');",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{base_url}}/audit-review-reports/{{report_id}}"
+          },
+          "response": []
+        },
+        {
+          "name": "Generate AI Summary",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Generate AI summary returns a controlled response', function () {",
+                  "  pm.expect(pm.response.code).to.be.oneOf([200, 502, 503]);",
+                  "});",
+                  "const json = pm.response.json();",
+                  "const text = JSON.stringify(json);",
+                  "pm.test('AI summary response does not expose raw payload or secrets', function () {",
+                  "  pm.expect(text).to.not.include('raw_payload_json');",
+                  "  pm.expect(text).to.not.include('sessionId');",
+                  "  pm.expect(text).to.not.include('session_id');",
+                  "  pm.expect(text.toLowerCase()).to.not.include('authorization');",
+                  "  pm.expect(text.toLowerCase()).to.not.include('password');",
+                  "});",
+                  "if (json.success === true) {",
+                  "  pm.test('AI summary was generated when AI is configured', function () {",
+                  "    pm.expect(json.data.status).to.eql('GENERATED');",
+                  "    pm.expect(json.data.ai_summary_json).to.be.an('object');",
+                  "    pm.expect(json.data.ai_summary_json).to.have.property('executive_summary');",
+                  "    pm.expect(json.data.ai_summary_json).to.have.property('risk_statement');",
+                  "    pm.expect(json.data.ai_summary_json.key_observations).to.be.an('array');",
+                  "    pm.expect(json.data.ai_summary_json.capa_recommendations).to.be.an('array');",
+                  "    pm.expect(json.data.ai_summary_markdown).to.be.a('string');",
+                  "    pm.expect(json.data.ai_summary_markdown).to.include('AI-generated narrative for reviewer support only');",
+                  "  });",
+                  "  pm.test('AI generation does not change report status, score, or rating', function () {",
+                  "    const beforeStatus = pm.collectionVariables.get('report_status_before_ai');",
+                  "    const beforeScore = Number(pm.collectionVariables.get('report_score_before_ai'));",
+                  "    const beforeRating = pm.collectionVariables.get('report_rating_before_ai');",
+                  "    if (beforeStatus) pm.expect(json.data.report_status).to.eql(beforeStatus);",
+                  "    if (!Number.isNaN(beforeScore)) pm.expect(json.data.overall_score).to.eql(beforeScore);",
+                  "    if (beforeRating) pm.expect(json.data.rating).to.eql(beforeRating);",
+                  "  });",
+                  "} else {",
+                  "  pm.test('AI unavailable response is controlled', function () {",
+                  "    pm.expect(json.success).to.eql(false);",
+                  "    pm.expect(json.message).to.be.a('string');",
+                  "    pm.expect(json.data).to.be.an('object');",
+                  "    if (json.message === 'AI summary service is not configured.') {",
+                  "      pm.expect(json.data.ai_configured).to.eql(false);",
+                  "    }",
+                  "  });",
+                  "}"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"requested_by\": \"qa.manager@example.com\",\n  \"summary_style\": \"executive\",\n  \"include_capa_recommendations\": true\n}"
+            },
+            "url": "{{base_url}}/audit-review-reports/{{report_id}}/generate-ai-summary"
+          },
+          "response": []
+        },
+        {
+          "name": "Get AI Summary",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Get AI summary returns 200', function () {",
+                  "  pm.expect(pm.response.code).to.eql(200);",
+                  "});",
+                  "const json = pm.response.json();",
+                  "const text = JSON.stringify(json);",
+                  "pm.test('Get AI summary response is safe', function () {",
+                  "  pm.expect(json.success).to.eql(true);",
+                  "  pm.expect(json.data.report_id).to.eql(pm.collectionVariables.get('report_id') || pm.environment.get('report_id'));",
+                  "  pm.expect(text).to.not.include('raw_payload_json');",
+                  "  pm.expect(text).to.not.include('sessionId');",
+                  "  pm.expect(text).to.not.include('session_id');",
+                  "});",
+                  "if (json.data.status === 'GENERATED') {",
+                  "  pm.test('Stored AI summary includes JSON and markdown', function () {",
+                  "    pm.expect(json.data.ai_summary_json).to.be.an('object');",
+                  "    pm.expect(json.data.ai_summary_markdown).to.be.a('string');",
+                  "  });",
+                  "} else {",
+                  "  pm.test('Stored AI summary has a controlled non-generated status', function () {",
+                  "    pm.expect(['NOT_REQUESTED', 'GENERATING', 'FAILED']).to.include(json.data.status);",
+                  "  });",
+                  "}"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{base_url}}/audit-review-reports/{{report_id}}/ai-summary"
+          },
+          "response": []
+        },
+        {
+          "name": "Clear AI Summary",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Clear AI summary returns 200', function () {",
+                  "  pm.expect(pm.response.code).to.eql(200);",
+                  "});",
+                  "const json = pm.response.json();",
+                  "const text = JSON.stringify(json);",
+                  "pm.test('Clear AI summary response is safe and controlled', function () {",
+                  "  pm.expect(json.success).to.eql(true);",
+                  "  pm.expect(json.data.status).to.eql('NOT_REQUESTED');",
+                  "  pm.expect(json.data.ai_summary_json).to.eql(null);",
+                  "  pm.expect(json.data.ai_summary_markdown).to.eql(null);",
+                  "  pm.expect(text).to.not.include('raw_payload_json');",
+                  "  pm.expect(text).to.not.include('sessionId');",
+                  "  pm.expect(text).to.not.include('session_id');",
+                  "});",
+                  "pm.test('Clear AI summary does not change report status, score, or rating', function () {",
+                  "  const beforeStatus = pm.collectionVariables.get('report_status_before_ai');",
+                  "  const beforeScore = Number(pm.collectionVariables.get('report_score_before_ai'));",
+                  "  const beforeRating = pm.collectionVariables.get('report_rating_before_ai');",
+                  "  if (beforeStatus) pm.expect(json.data.report_status).to.eql(beforeStatus);",
+                  "  if (!Number.isNaN(beforeScore)) pm.expect(Number(json.data.overall_score)).to.eql(beforeScore);",
+                  "  if (beforeRating) pm.expect(json.data.rating).to.eql(beforeRating);",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "DELETE",
+            "header": [],
+            "url": "{{base_url}}/audit-review-reports/{{report_id}}/ai-summary"
+          },
+          "response": []
+        },
+        {
+          "name": "Download Draft Audit Review Report PDF",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Download draft PDF returns 200', function () {",
+                  "  pm.expect(pm.response.code).to.eql(200);",
+                  "});",
+                  "pm.test('Draft PDF content type is application/pdf', function () {",
+                  "  pm.expect(pm.response.headers.get('Content-Type')).to.include('application/pdf');",
+                  "});",
+                  "pm.test('Draft PDF response looks like a PDF and is safe', function () {",
+                  "  const text = pm.response.text();",
+                  "  pm.expect(text.slice(0, 4)).to.eql('%PDF');",
+                  "  pm.expect(text).to.not.include('raw_payload_json');",
+                  "  pm.expect(text).to.not.include('sessionId');",
+                  "  pm.expect(text).to.not.include('session_id');",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{base_url}}/audit-review-reports/{{report_id}}/download-pdf"
+          },
+          "response": []
+        },
+        {
+          "name": "Negative - Approve Draft Report Directly",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Approve draft directly is blocked', function () {",
+                  "  pm.expect(pm.response.code).to.eql(400);",
+                  "});",
+                  "const json = pm.response.json();",
+                  "pm.test('Approve draft response is unsuccessful', function () {",
+                  "  pm.expect(json.success).to.eql(false);",
+                  "  pm.expect(json.data.status).to.eql('DRAFT');",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"reviewed_by\": \"qa.manager@example.com\",\n  \"reviewer_comments\": \"Reviewed and approved. Minor findings accepted with follow-up action.\"\n}"
+            },
+            "url": "{{base_url}}/audit-review-reports/{{report_id}}/approve"
+          },
+          "response": []
+        },
+        {
+          "name": "Submit Report For QA Review",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Submit for review returns 200', function () {",
+                  "  pm.expect(pm.response.code).to.eql(200);",
+                  "});",
+                  "const json = pm.response.json();",
+                  "pm.test('Report is under QA review', function () {",
+                  "  pm.expect(json.success).to.eql(true);",
+                  "  pm.expect(json.data.report_id).to.eql(pm.collectionVariables.get('report_id') || pm.environment.get('report_id'));",
+                  "  pm.expect(json.data.status).to.eql('UNDER_REVIEW');",
+                  "  pm.expect(json.data.submitted_by).to.eql('qa.requester@example.com');",
+                  "  pm.expect(json.data.submitted_dt).to.be.a('string');",
+                  "  pm.expect(json.data.approval_decision_json.submission.submission_notes).to.include('Please review');",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"submitted_by\": \"qa.requester@example.com\",\n  \"submission_notes\": \"Please review the draft audit trail report.\"\n}"
+            },
+            "url": "{{base_url}}/audit-review-reports/{{report_id}}/submit-review"
+          },
+          "response": []
+        },
+        {
+          "name": "Approve Report",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Approve report returns 200', function () {",
+                  "  pm.expect(pm.response.code).to.eql(200);",
+                  "});",
+                  "const json = pm.response.json();",
+                  "pm.test('Report is approved', function () {",
+                  "  pm.expect(json.success).to.eql(true);",
+                  "  pm.expect(json.data.report_id).to.eql(pm.collectionVariables.get('report_id') || pm.environment.get('report_id'));",
+                  "  pm.expect(json.data.status).to.eql('APPROVED');",
+                  "  pm.expect(json.data.reviewed_by).to.eql('qa.manager@example.com');",
+                  "  pm.expect(json.data.reviewed_dt).to.be.a('string');",
+                  "  pm.expect(json.data.reviewer_comments).to.include('Reviewed and approved');",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"reviewed_by\": \"qa.manager@example.com\",\n  \"reviewer_comments\": \"Reviewed and approved. Minor findings accepted with follow-up action.\"\n}"
+            },
+            "url": "{{base_url}}/audit-review-reports/{{report_id}}/approve"
+          },
+          "response": []
+        },
+        {
+          "name": "Prepare Notifications",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Prepare notifications returns success', function () {",
+                  "  pm.expect(pm.response.code).to.eql(200);",
+                  "  const json = pm.response.json();",
+                  "  pm.expect(json.success).to.eql(true);",
+                  "});",
+                  "const json = pm.response.json();",
+                  "pm.test('Notifications array is returned', function () {",
+                  "  pm.expect(json.data).to.be.an('array');",
+                  "  pm.expect(json.data.length).to.be.greaterThan(0);",
+                  "});",
+                  "pm.test('Each notification is linked and safe', function () {",
+                  "  json.data.forEach((notification) => {",
+                  "    pm.expect(notification).to.have.property('report_id');",
+                  "    pm.expect(notification).to.have.property('job_id');",
+                  "    pm.expect(notification).to.have.property('asset_id');",
+                  "    pm.expect(notification.report_id).to.eql(pm.collectionVariables.get('report_id') || pm.environment.get('report_id'));",
+                  "  });",
+                  "  pm.expect(JSON.stringify(json)).to.not.include('raw_payload_json');",
+                  "});",
+                  "if (json.data && json.data[0] && json.data[0].notification_id) {",
+                  "  pm.collectionVariables.set('notification_id', json.data[0].notification_id);",
+                  "  pm.environment.set('notification_id', json.data[0].notification_id);",
+                  "}"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"requested_by\": \"qa.manager@example.com\",\n  \"regenerate\": false,\n  \"delivery_channel\": \"IN_APP\"\n}"
+            },
+            "url": "{{base_url}}/audit-review-reports/{{report_id}}/prepare-notifications"
+          },
+          "response": []
+        },
+        {
+          "name": "List Report Notifications",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('List report notifications returns 200', function () {",
+                  "  pm.expect(pm.response.code).to.eql(200);",
+                  "});",
+                  "const json = pm.response.json();",
+                  "pm.test('Report notifications array is returned', function () {",
+                  "  pm.expect(json.success).to.eql(true);",
+                  "  pm.expect(json.data).to.be.an('array');",
+                  "});",
+                  "pm.test('Report notification body is safe', function () {",
+                  "  pm.expect(JSON.stringify(json)).to.not.include('raw_payload_json');",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{base_url}}/audit-review-reports/{{report_id}}/notifications"
+          },
+          "response": []
+        },
+        {
+          "name": "Send One Notification",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Send one notification returns 200', function () {",
+                  "  pm.expect(pm.response.code).to.eql(200);",
+                  "});",
+                  "const json = pm.response.json();",
+                  "pm.test('Send one response is controlled', function () {",
+                  "  pm.expect(json.success).to.eql(true);",
+                  "  pm.expect(json.data).to.have.property('notification');",
+                  "  pm.expect(json.data.notification.notification_id).to.eql(pm.collectionVariables.get('notification_id') || pm.environment.get('notification_id'));",
+                  "  pm.expect(json.data).to.have.property('message');",
+                  "});",
+                  "pm.test('Send one response does not expose raw payload', function () {",
+                  "  pm.expect(JSON.stringify(json)).to.not.include('raw_payload_json');",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"sent_by\": \"qa.manager@example.com\"\n}"
+            },
+            "url": "{{base_url}}/audit-review-notifications/{{notification_id}}/send"
+          },
+          "response": []
+        },
+        {
+          "name": "Send All Report Notifications",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Send all report notifications returns 200', function () {",
+                  "  pm.expect(pm.response.code).to.eql(200);",
+                  "});",
+                  "const json = pm.response.json();",
+                  "pm.test('Send all returns sent count', function () {",
+                  "  pm.expect(json.success).to.eql(true);",
+                  "  pm.expect(json.data).to.have.property('total');",
+                  "  pm.expect(json.data).to.have.property('sent');",
+                  "  pm.expect(json.data.sent).to.be.a('number');",
+                  "});",
+                  "pm.test('Send all response does not expose raw payload', function () {",
+                  "  pm.expect(JSON.stringify(json)).to.not.include('raw_payload_json');",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"sent_by\": \"qa.manager@example.com\"\n}"
+            },
+            "url": "{{base_url}}/audit-review-reports/{{report_id}}/send-notifications"
+          },
+          "response": []
+        },
+        {
+          "name": "List Asset Notifications",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('List asset notifications returns 200', function () {",
+                  "  pm.expect(pm.response.code).to.eql(200);",
+                  "});",
+                  "const json = pm.response.json();",
+                  "pm.test('List by asset returns array', function () {",
+                  "  pm.expect(json.success).to.eql(true);",
+                  "  pm.expect(json.data).to.be.an('array');",
+                  "});",
+                  "pm.test('Asset notification response is safe', function () {",
+                  "  pm.expect(JSON.stringify(json)).to.not.include('raw_payload_json');",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{base_url}}/asset/{{asset_id}}/audit-review-notifications?limit=100"
+          },
+          "response": []
+        },
+        {
+          "name": "Dismiss Notification",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Dismiss notification returns 200', function () {",
+                  "  pm.expect(pm.response.code).to.eql(200);",
+                  "});",
+                  "const json = pm.response.json();",
+                  "pm.test('Notification is dismissed', function () {",
+                  "  pm.expect(json.success).to.eql(true);",
+                  "  pm.expect(json.data.status).to.eql('DISMISSED');",
+                  "  pm.expect(json.data.metadata_json.dismissed_reason).to.eql('Handled outside system');",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"dismissed_by\": \"qa.manager@example.com\",\n  \"reason\": \"Handled outside system\"\n}"
+            },
+            "url": "{{base_url}}/audit-review-notifications/{{notification_id}}/dismiss"
+          },
+          "response": []
+        },
+        {
+          "name": "Download Approved Audit Review Report PDF",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Download approved PDF returns 200', function () {",
+                  "  pm.expect(pm.response.code).to.eql(200);",
+                  "});",
+                  "pm.test('Approved PDF content type is application/pdf', function () {",
+                  "  pm.expect(pm.response.headers.get('Content-Type')).to.include('application/pdf');",
+                  "});",
+                  "pm.test('Approved PDF response looks like a PDF and is safe', function () {",
+                  "  const text = pm.response.text();",
+                  "  pm.expect(text.slice(0, 4)).to.eql('%PDF');",
+                  "  pm.expect(text).to.include('APPROVED');",
+                  "  pm.expect(text).to.include('qa.manager@example.com');",
+                  "  pm.expect(text).to.not.include('raw_payload_json');",
+                  "  pm.expect(text).to.not.include('sessionId');",
+                  "  pm.expect(text).to.not.include('session_id');",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{base_url}}/audit-review-reports/{{report_id}}/download-pdf"
+          },
+          "response": []
+        },
+        {
+          "name": "Negative - Submit Approved Report Again",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Submit approved report is blocked', function () {",
+                  "  pm.expect(pm.response.code).to.eql(400);",
+                  "});",
+                  "const json = pm.response.json();",
+                  "pm.test('Submit approved response is unsuccessful', function () {",
+                  "  pm.expect(json.success).to.eql(false);",
+                  "  pm.expect(json.data.status).to.eql('APPROVED');",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"submitted_by\": \"qa.requester@example.com\",\n  \"submission_notes\": \"Please review the approved audit trail report again.\"\n}"
+            },
+            "url": "{{base_url}}/audit-review-reports/{{report_id}}/submit-review"
+          },
+          "response": []
+        },
+        {
+          "name": "Negative - Generate New Draft For Approved Job",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Approved job regeneration is blocked', function () {",
+                  "  pm.expect(pm.response.code).to.eql(400);",
+                  "});",
+                  "const json = pm.response.json();",
+                  "pm.test('Approved regeneration response is unsuccessful', function () {",
+                  "  pm.expect(json.success).to.eql(false);",
+                  "  pm.expect(json.data).to.have.property('approved_report_id');",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [],
+            "url": "{{base_url}}/audit-review-jobs/{{job_id}}/generate-report"
+          },
+          "response": []
+        },
+        {
+          "name": "List Audit Review Reports For Asset",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('List reports returns 200', function () {",
+                  "  pm.expect(pm.response.code).to.eql(200);",
+                  "});",
+                  "const json = pm.response.json();",
+                  "pm.test('Reports list includes approved report with approval metadata', function () {",
+                  "  pm.expect(json.success).to.eql(true);",
+                  "  pm.expect(json.data).to.be.an('array');",
+                  "  const reportId = pm.collectionVariables.get('report_id') || pm.environment.get('report_id');",
+                  "  const match = json.data.find((report) => report.report_id === reportId);",
+                  "  pm.expect(match).to.not.eql(undefined);",
+                  "  pm.expect(match.status).to.eql('APPROVED');",
+                  "  pm.expect(match.submitted_by).to.eql('qa.requester@example.com');",
+                  "  pm.expect(match.reviewed_by).to.eql('qa.manager@example.com');",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{base_url}}/asset/{{asset_id}}/audit-review-reports"
+          },
+          "response": []
+        },
+        {
+          "name": "Get Audit Review Job Details After QA Approval",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Get report-drafted job returns 200', function () {",
+                  "  pm.expect(pm.response.code).to.eql(200);",
+                  "});",
+                  "const json = pm.response.json();",
+                  "pm.test('Job includes latest approved report summary', function () {",
+                  "  pm.expect(json.success).to.eql(true);",
+                  "  pm.expect(json.data.status).to.eql('REPORT_DRAFTED');",
+                  "  pm.expect(json.data.latest_report_id).to.eql(pm.collectionVariables.get('report_id') || pm.environment.get('report_id'));",
+                  "  pm.expect(json.data.latest_report_status).to.eql('APPROVED');",
+                  "  pm.expect(json.data.latest_report_approval_status).to.eql('APPROVED');",
+                  "  pm.expect(json.data.latest_report_submitted_by).to.eql('qa.requester@example.com');",
+                  "  pm.expect(json.data.latest_report_reviewed_by).to.eql('qa.manager@example.com');",
+                  "  pm.expect(json.data.report_summary_json).to.have.property('overall_score');",
+                  "  pm.expect(json.data.report_summary_json.status).to.eql('APPROVED');",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{base_url}}/audit-review-jobs/{{job_id}}"
+          },
+          "response": []
+        }
+      ]
+    },
+    {
+      "name": "Audit Review Scheduler Flow",
+      "item": [
+        {
+          "name": "Create Audit Review Schedule",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Create schedule returns 201', function () {",
+                  "  pm.expect(pm.response.code).to.eql(201);",
+                  "});",
+                  "const json = pm.response.json();",
+                  "pm.test('Create schedule response is successful', function () {",
+                  "  pm.expect(json.success).to.eql(true);",
+                  "  pm.expect(json.data).to.have.property('schedule_id');",
+                  "  pm.expect(json.data.enabled).to.eql(true);",
+                  "  pm.expect(json.data.frequency).to.eql('MONTHLY');",
+                  "});",
+                  "if (json && json.data && json.data.schedule_id) {",
+                  "  pm.collectionVariables.set('schedule_id', json.data.schedule_id);",
+                  "  pm.environment.set('schedule_id', json.data.schedule_id);",
+                  "}"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"enabled\": true,\n  \"audit_trail_type\": \"{{audit_trail_type}}\",\n  \"veeva_instance_name\": \"{{veeva_instance_name}}\",\n  \"veeva_app_name\": \"{{veeva_app_name}}\",\n  \"vault_dns\": \"{{vault_dns}}\",\n  \"frequency\": \"MONTHLY\",\n  \"review_window_days\": 30,\n  \"next_run_dt\": \"{{review_start_dt}}\",\n  \"timezone\": \"{{business_timezone}}\",\n  \"business_start_hour\": {{business_start_hour}},\n  \"business_end_hour\": {{business_end_hour}},\n  \"created_by\": \"{{requested_by}}\"\n}"
+            },
+            "url": "{{base_url}}/asset/{{asset_id}}/audit-review-schedules"
+          },
+          "response": []
+        },
+        {
+          "name": "List Asset Audit Review Schedules",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('List schedules returns 200', function () {",
+                  "  pm.expect(pm.response.code).to.eql(200);",
+                  "});",
+                  "const json = pm.response.json();",
+                  "pm.test('Schedules list contains saved schedule', function () {",
+                  "  pm.expect(json.success).to.eql(true);",
+                  "  pm.expect(json.data).to.be.an('array');",
+                  "  const scheduleId = pm.collectionVariables.get('schedule_id') || pm.environment.get('schedule_id');",
+                  "  pm.expect(json.data.some((item) => item.schedule_id === scheduleId)).to.eql(true);",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{base_url}}/asset/{{asset_id}}/audit-review-schedules"
+          },
+          "response": []
+        },
+        {
+          "name": "Update Audit Review Schedule",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Update schedule returns 200', function () {",
+                  "  pm.expect(pm.response.code).to.eql(200);",
+                  "});",
+                  "const json = pm.response.json();",
+                  "pm.test('Schedule update was applied', function () {",
+                  "  pm.expect(json.success).to.eql(true);",
+                  "  pm.expect(json.data.frequency).to.eql('WEEKLY');",
+                  "  pm.expect(json.data.enabled).to.eql(true);",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "PATCH",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"enabled\": true,\n  \"frequency\": \"WEEKLY\",\n  \"review_window_days\": 30,\n  \"next_run_dt\": \"{{review_start_dt}}\",\n  \"timezone\": \"{{business_timezone}}\",\n  \"business_start_hour\": {{business_start_hour}},\n  \"business_end_hour\": {{business_end_hour}},\n  \"modified_by\": \"{{requested_by}}\"\n}"
+            },
+            "url": "{{base_url}}/audit-review-schedules/{{schedule_id}}"
+          },
+          "response": []
+        },
+        {
+          "name": "Run Due Audit Review Schedules",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Run due schedules returns 200', function () {",
+                  "  pm.expect(pm.response.code).to.eql(200);",
+                  "});",
+                  "const json = pm.response.json();",
+                  "pm.test('Run due response has scheduler summary', function () {",
+                  "  pm.expect(json.success).to.eql(true);",
+                  "  pm.expect(json.data).to.have.property('processed_count');",
+                  "  pm.expect(json.data.runs).to.be.an('array');",
+                  "});",
+                  "const run = (json.data.runs || [])[0];",
+                  "if (run) {",
+                  "  pm.collectionVariables.set('schedule_run_id', run.run_id);",
+                  "  pm.environment.set('schedule_run_id', run.run_id);",
+                  "  if (run.job_id) {",
+                  "    pm.collectionVariables.set('scheduled_job_id', run.job_id);",
+                  "    pm.environment.set('scheduled_job_id', run.job_id);",
+                  "  }",
+                  "}"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [],
+            "url": "{{base_url}}/audit-review-scheduler/run-due"
+          },
+          "response": []
+        },
+        {
+          "name": "Run Audit Review Schedule Now",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Run schedule now returns 200', function () {",
+                  "  pm.expect(pm.response.code).to.eql(200);",
+                  "});",
+                  "const json = pm.response.json();",
+                  "pm.test('Run now returns schedule run log', function () {",
+                  "  pm.expect(json.success).to.eql(true);",
+                  "  pm.expect(json.data.run).to.have.property('run_id');",
+                  "  pm.expect(['COMPLETED', 'FAILED', 'SKIPPED']).to.include(json.data.run.status);",
+                  "});",
+                  "if (json.data.run.run_id) {",
+                  "  pm.collectionVariables.set('schedule_run_id', json.data.run.run_id);",
+                  "  pm.environment.set('schedule_run_id', json.data.run.run_id);",
+                  "}",
+                  "if (json.data.job && json.data.job.job_id) {",
+                  "  pm.collectionVariables.set('scheduled_job_id', json.data.job.job_id);",
+                  "  pm.environment.set('scheduled_job_id', json.data.job.job_id);",
+                  "}",
+                  "if (json.data.report && json.data.report.report_id) {",
+                  "  pm.collectionVariables.set('scheduled_report_id', json.data.report.report_id);",
+                  "  pm.environment.set('scheduled_report_id', json.data.report.report_id);",
+                  "  pm.test('Scheduled report remains draft', function () {",
+                  "    pm.expect(json.data.report.status).to.eql('DRAFT');",
+                  "  });",
+                  "}"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [],
+            "url": "{{base_url}}/audit-review-schedules/{{schedule_id}}/run-now"
+          },
+          "response": []
+        },
+        {
+          "name": "List Audit Review Schedule Runs",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('List schedule runs returns 200', function () {",
+                  "  pm.expect(pm.response.code).to.eql(200);",
+                  "});",
+                  "const json = pm.response.json();",
+                  "pm.test('Schedule runs are persisted and safe', function () {",
+                  "  pm.expect(json.success).to.eql(true);",
+                  "  pm.expect(json.data).to.be.an('array');",
+                  "  pm.expect(JSON.stringify(json.data)).to.not.include('raw_payload_json');",
+                  "  pm.expect(JSON.stringify(json.data)).to.not.include('sessionId');",
+                  "  pm.expect(JSON.stringify(json.data)).to.not.include('session_id');",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{base_url}}/audit-review-schedules/{{schedule_id}}/runs"
+          },
+          "response": []
+        }
+      ]
+    },
+    {
+      "name": "QA Review Rejection Flow",
+      "item": [
+        {
+          "name": "Create Rejection Flow Audit Review Job",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Create rejection job returns 201', function () {",
+                  "  pm.expect(pm.response.code).to.eql(201);",
+                  "});",
+                  "const json = pm.response.json();",
+                  "pm.test('Rejection job created', function () {",
+                  "  pm.expect(json.success).to.eql(true);",
+                  "  pm.expect(json.data.status).to.eql('CREATED');",
+                  "});",
+                  "if (json && json.data && json.data.job_id) {",
+                  "  pm.collectionVariables.set('reject_job_id', json.data.job_id);",
+                  "  pm.environment.set('reject_job_id', json.data.job_id);",
+                  "}"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"review_start_dt\": \"{{review_start_dt}}\",\n  \"review_end_dt\": \"{{review_end_dt}}\",\n  \"audit_trail_type\": \"{{audit_trail_type}}\",\n  \"veeva_instance_name\": \"{{veeva_instance_name}}\",\n  \"veeva_app_name\": \"{{veeva_app_name}}\",\n  \"vault_dns\": \"{{vault_dns}}\",\n  \"requested_by\": \"qa.requester@example.com\"\n}"
+            },
+            "url": "{{base_url}}/asset/{{asset_id}}/audit-review-jobs"
+          },
+          "response": []
+        },
+        {
+          "name": "Extract Rejection Flow Records",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Extract rejection flow returns 200', function () {",
+                  "  pm.expect(pm.response.code).to.eql(200);",
+                  "});",
+                  "const json = pm.response.json();",
+                  "pm.test('Rejection flow extraction completed', function () {",
+                  "  pm.expect(json.success).to.eql(true);",
+                  "  pm.expect(json.data.status).to.eql('EXTRACTED');",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [],
+            "url": "{{base_url}}/audit-review-jobs/{{reject_job_id}}/extract"
+          },
+          "response": []
+        },
+        {
+          "name": "Analyze Rejection Flow Job",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Analyze rejection flow returns 200', function () {",
+                  "  pm.expect(pm.response.code).to.eql(200);",
+                  "});",
+                  "const json = pm.response.json();",
+                  "pm.test('Rejection flow analysis completed', function () {",
+                  "  pm.expect(json.success).to.eql(true);",
+                  "  pm.expect(json.data.status).to.eql('ANALYZED');",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"business_timezone\": \"{{business_timezone}}\",\n  \"business_start_hour\": {{business_start_hour}},\n  \"business_end_hour\": {{business_end_hour}}\n}"
+            },
+            "url": "{{base_url}}/audit-review-jobs/{{reject_job_id}}/analyze"
+          },
+          "response": []
+        },
+        {
+          "name": "Generate Rejection Flow Draft Report",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Generate rejection report returns 200', function () {",
+                  "  pm.expect(pm.response.code).to.eql(200);",
+                  "});",
+                  "const json = pm.response.json();",
+                  "pm.test('Rejection flow draft generated', function () {",
+                  "  pm.expect(json.success).to.eql(true);",
+                  "  pm.expect(json.data.status).to.eql('DRAFT');",
+                  "});",
+                  "if (json && json.data && json.data.report_id) {",
+                  "  pm.collectionVariables.set('reject_report_id', json.data.report_id);",
+                  "  pm.environment.set('reject_report_id', json.data.report_id);",
+                  "}"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [],
+            "url": "{{base_url}}/audit-review-jobs/{{reject_job_id}}/generate-report"
+          },
+          "response": []
+        },
+        {
+          "name": "Submit Rejection Flow Report For QA Review",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Submit rejection report returns 200', function () {",
+                  "  pm.expect(pm.response.code).to.eql(200);",
+                  "});",
+                  "const json = pm.response.json();",
+                  "pm.test('Rejection flow report is under review', function () {",
+                  "  pm.expect(json.success).to.eql(true);",
+                  "  pm.expect(json.data.status).to.eql('UNDER_REVIEW');",
+                  "  pm.expect(json.data.submitted_by).to.eql('qa.requester@example.com');",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"submitted_by\": \"qa.requester@example.com\",\n  \"submission_notes\": \"Please review the draft audit trail report for rejection flow.\"\n}"
+            },
+            "url": "{{base_url}}/audit-review-reports/{{reject_report_id}}/submit-review"
+          },
+          "response": []
+        },
+        {
+          "name": "Reject Report",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Reject report returns 200', function () {",
+                  "  pm.expect(pm.response.code).to.eql(200);",
+                  "});",
+                  "const json = pm.response.json();",
+                  "pm.test('Report is rejected', function () {",
+                  "  pm.expect(json.success).to.eql(true);",
+                  "  pm.expect(json.data.report_id).to.eql(pm.collectionVariables.get('reject_report_id') || pm.environment.get('reject_report_id'));",
+                  "  pm.expect(json.data.status).to.eql('REJECTED');",
+                  "  pm.expect(json.data.reviewed_by).to.eql('qa.manager@example.com');",
+                  "  pm.expect(json.data.reviewer_comments).to.include('Rejected');",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"reviewed_by\": \"qa.manager@example.com\",\n  \"reviewer_comments\": \"Rejected. Missing justification for off-hours activities.\"\n}"
+            },
+            "url": "{{base_url}}/audit-review-reports/{{reject_report_id}}/reject"
+          },
+          "response": []
+        }
+      ]
+    },
+    {
+      "name": "Negative Validation Tests",
+      "item": [
+        {
+          "name": "Create Job - Reject Missing Timezone",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Missing timezone is rejected', function () {",
+                  "  pm.expect(pm.response.code).to.eql(422);",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"review_start_dt\": \"2026-04-01T00:00:00\",\n  \"review_end_dt\": \"2026-04-25T00:00:00Z\",\n  \"audit_trail_type\": \"{{audit_trail_type}}\",\n  \"requested_by\": \"{{requested_by}}\"\n}"
+            },
+            "url": "{{base_url}}/asset/{{asset_id}}/audit-review-jobs"
+          },
+          "response": []
+        },
+        {
+          "name": "Create Job - Reject End Before Start",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('End before start is rejected', function () {",
+                  "  pm.expect(pm.response.code).to.be.oneOf([400, 422]);",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"review_start_dt\": \"2026-04-25T00:00:00Z\",\n  \"review_end_dt\": \"2026-04-01T00:00:00Z\",\n  \"audit_trail_type\": \"{{audit_trail_type}}\",\n  \"requested_by\": \"{{requested_by}}\"\n}"
+            },
+            "url": "{{base_url}}/asset/{{asset_id}}/audit-review-jobs"
+          },
+          "response": []
+        },
+        {
+          "name": "Get Job - Unknown Job Id",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Unknown job id returns 404', function () {",
+                  "  pm.expect(pm.response.code).to.eql(404);",
+                  "});",
+                  "const json = pm.response.json();",
+                  "pm.test('Unknown job response is unsuccessful', function () {",
+                  "  pm.expect(json.success).to.eql(false);",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{base_url}}/audit-review-jobs/00000000-0000-0000-0000-000000000000"
+          },
+          "response": []
+        },
+        {
+          "name": "Prepare Notifications - Unknown Report",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Prepare notifications for unknown report returns 404', function () {",
+                  "  pm.expect(pm.response.code).to.eql(404);",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"requested_by\": \"qa.manager@example.com\",\n  \"regenerate\": false,\n  \"delivery_channel\": \"IN_APP\"\n}"
+            },
+            "url": "{{base_url}}/audit-review-reports/00000000-0000-0000-0000-000000000000/prepare-notifications"
+          },
+          "response": []
+        },
+        {
+          "name": "Send Notification - Unknown Notification",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Send unknown notification returns 404', function () {",
+                  "  pm.expect(pm.response.code).to.eql(404);",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"sent_by\": \"qa.manager@example.com\"\n}"
+            },
+            "url": "{{base_url}}/audit-review-notifications/00000000-0000-0000-0000-000000000000/send"
+          },
+          "response": []
+        },
+        {
+          "name": "Generate AI Summary - Unknown Report",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Generate AI summary for unknown report returns 404', function () {",
+                  "  pm.expect(pm.response.code).to.eql(404);",
+                  "});",
+                  "const json = pm.response.json();",
+                  "pm.test('Unknown report AI summary response is unsuccessful', function () {",
+                  "  pm.expect(json.success).to.eql(false);",
+                  "  pm.expect(json.message).to.include('report');",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"requested_by\": \"qa.manager@example.com\",\n  \"summary_style\": \"executive\",\n  \"include_capa_recommendations\": true\n}"
+            },
+            "url": "{{base_url}}/audit-review-reports/00000000-0000-0000-0000-000000000000/generate-ai-summary"
+          },
+          "response": []
+        },
+        {
+          "name": "Generate AI Summary - AI Not Configured",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('AI not configured scenario returns a controlled response when backend LLM is disabled', function () {",
+                  "  pm.expect(pm.response.code).to.be.oneOf([200, 502, 503]);",
+                  "});",
+                  "const json = pm.response.json();",
+                  "if (pm.response.code === 503 || json.message === 'AI summary service is not configured.') {",
+                  "  pm.test('AI not configured response has expected body', function () {",
+                  "    pm.expect(json.success).to.eql(false);",
+                  "    pm.expect(json.message).to.eql('AI summary service is not configured.');",
+                  "    pm.expect(json.data.ai_configured).to.eql(false);",
+                  "  });",
+                  "} else {",
+                  "  pm.test('Backend AI is configured; not-configured negative is not active', function () {",
+                  "    pm.expect(json.success).to.be.oneOf([true, false]);",
+                  "  });",
+                  "}"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"requested_by\": \"qa.manager@example.com\",\n  \"summary_style\": \"executive\",\n  \"include_capa_recommendations\": true\n}"
+            },
+            "url": "{{base_url}}/audit-review-reports/{{report_id}}/generate-ai-summary"
+          },
+          "response": []
+        }
+      ]
+    },
+    {
+      "name": "Direct MCP Extraction Helper",
+      "item": [
+        {
+          "name": "MCP Get Audit Trail Direct",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Direct MCP extraction returns 200', function () {",
+                  "  pm.expect(pm.response.code).to.eql(200);",
+                  "});",
+                  "const json = pm.response.json();",
+                  "pm.test('Direct MCP response has records list', function () {",
+                  "  pm.expect(json.success).to.eql(true);",
+                  "  pm.expect(json.data.records).to.be.an('array');",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"audit_trail_type\": \"{{audit_trail_type}}\",\n  \"review_start_dt\": \"{{review_start_dt}}\",\n  \"review_end_dt\": \"{{review_end_dt}}\",\n  \"events\": [],\n  \"objects\": [],\n  \"limit\": 200\n}"
+            },
+            "url": "{{mcp_url}}/tools/get_veeva_audit_trail"
+          },
+          "response": []
+        }
+      ]
+    }
+  ]
+}

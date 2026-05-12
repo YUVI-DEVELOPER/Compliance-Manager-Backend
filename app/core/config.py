@@ -14,6 +14,14 @@ def _env_bool(key: str, default: str = "false") -> bool:
     return os.getenv(key, default).strip().lower() in {"1", "true", "yes", "on"}
 
 
+def _env_int(key: str, default: int) -> int:
+    raw_value = os.getenv(key, str(default)).strip()
+    try:
+        return int(raw_value)
+    except ValueError:
+        raise ValueError(f"{key} must be an integer") from None
+
+
 def _first_csv_value(value: str | None) -> str:
     if not value:
         return ""
@@ -39,9 +47,12 @@ class Settings:
     APP_NAME: str = os.getenv("APP_NAME", "ValidateNow")
     APP_ENV: str = os.getenv("APP_ENV", "development")
     APP_DEBUG: bool = os.getenv("APP_DEBUG", "true").lower() == "true"
+    API_HOST: str = os.getenv("API_HOST", "127.0.0.1")
+    API_PORT: int = _env_int("API_PORT", 8005)
+    FRONTEND_PORT: int = _env_int("FRONTEND_PORT", 5175)
     CORS_ORIGINS: tuple[str, ...] = _env_csv(
         "CORS_ORIGINS",
-        "http://localhost:5173,http://127.0.0.1:5173,http://localhost:5174,http://127.0.0.1:5174",
+        f"http://localhost:{FRONTEND_PORT},http://127.0.0.1:{FRONTEND_PORT}",
     )
     CORS_ALLOW_ORIGIN_REGEX: str | None = (
         os.getenv("CORS_ALLOW_ORIGIN_REGEX", _DEFAULT_DEV_CORS_ORIGIN_REGEX if APP_ENV != "production" else "").strip()
@@ -72,6 +83,7 @@ class Settings:
     VEEVA_VERIFY_SSL: bool = os.getenv("VEEVA_VERIFY_SSL", "true").lower() == "true"
     VEEVA_URS_DOCUMENT_TYPE: str = os.getenv("VEEVA_URS_DOCUMENT_TYPE", "URS")
     VEEVA_URS_DOCUMENT_CLASS: str = os.getenv("VEEVA_URS_DOCUMENT_CLASS", "User Requirements Specification")
+    VEEVA_MCP_BASE_URL: str = os.getenv("VEEVA_MCP_BASE_URL", "http://127.0.0.1:8010").rstrip("/")
     FILE_UPLOAD_DIR: str = os.getenv("FILE_UPLOAD_DIR", str(BASE_DIR / "uploads"))
     FILE_STORAGE_DIR: str = os.getenv("FILE_STORAGE_DIR", str(BASE_DIR / "filestorage"))
     MAX_FILE_UPLOAD_MB: int = int(os.getenv("MAX_FILE_UPLOAD_MB", "25"))

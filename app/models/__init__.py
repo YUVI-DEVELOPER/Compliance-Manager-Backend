@@ -9,6 +9,14 @@ from app.models.evaluation_requirement_item import EvaluationRequirementItem
 from app.models.authored_document import AuthoredDocument
 from app.models.authored_document_review_action import AuthoredDocumentReviewAction
 from app.models.audit_log import AuditLog
+from app.models.audit_review_finding import AuditReviewFinding
+from app.models.audit_review_job import AuditReviewJob
+from app.models.audit_review_notification import AuditReviewNotification
+from app.models.audit_review_report import AuditReviewReport
+from app.models.audit_review_schedule import AuditReviewSchedule
+from app.models.audit_review_schedule_run import AuditReviewScheduleRun
+from app.models.audit_review_score import AuditReviewScore
+from app.models.audit_trail_record import AuditTrailRecord
 from app.models.document_template import DocumentTemplate
 from app.models.document_vectorization_job import DocumentVectorizationJob
 from app.models.lookup_master import LookupMaster
@@ -42,6 +50,14 @@ __all__ = [
     "AuthoredDocument",
     "AuthoredDocumentReviewAction",
     "AuditLog",
+    "AuditReviewFinding",
+    "AuditReviewJob",
+    "AuditReviewNotification",
+    "AuditReviewReport",
+    "AuditReviewSchedule",
+    "AuditReviewScheduleRun",
+    "AuditReviewScore",
+    "AuditTrailRecord",
     "DocumentTemplate",
     "DocumentVectorizationJob",
     "LookupMaster",

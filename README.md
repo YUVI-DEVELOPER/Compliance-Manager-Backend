@@ -22,6 +22,22 @@ You can also run the migration bootstrap directly during deployment:
 python -m app.core.db_migrations
 ```
 
+## Running the API locally
+
+The local API port is configured with `API_PORT` in `.env`. The default is `8005`.
+
+```bash
+python -m app.main
+```
+
+If you start with Uvicorn directly, pass the same port explicitly:
+
+```bash
+python -m uvicorn app.main:app --reload --host 127.0.0.1 --port 8005
+```
+
+The frontend dev port used for default CORS origins is configured with `FRONTEND_PORT`. The default is `5175`.
+
 ## Future schema changes
 
 The Python codebase is now the source of truth:

@@ -1,0 +1,772 @@
+import uuid
+from datetime import UTC, datetime
+from typing import Any
+
+from sqlalchemy import Select, delete, func, select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.models.asset import Asset
+from app.models.audit_review_finding import AuditReviewFinding
+from app.models.audit_review_job import AuditReviewJob
+from app.models.audit_review_report import AuditReviewReport
+from app.models.audit_review_score import AuditReviewScore
+from app.models.audit_trail_record import AuditTrailRecord
+from app.schemas.audit_review_schema import (
+    AUDIT_REVIEW_STATUS_ANALYZED,
+    AUDIT_REVIEW_STATUS_ANALYZING,
+    AUDIT_REVIEW_STATUS_CREATED,
+    AUDIT_REVIEW_STATUS_EXTRACTED,
+    AUDIT_REVIEW_STATUS_EXTRACTING,
+    AUDIT_REVIEW_STATUS_FAILED,
+    AuditReviewAnalyzeRequest,
+    AuditReviewAnalyzeResponse,
+    DEFAULT_AUDIT_TRAIL_TYPE,
+    AuditReviewExtractResponse,
+    AuditReviewFindingResponse,
+    AuditReviewJobCreateRequest,
+    AuditReviewJobCreateResponse,
+    AuditReviewJobDetailResponse,
+    AuditReviewJobListItem,
+    AuditReviewScoreResponse,
+    AuditTrailRecordResponse,
+)
+from app.services.audit_review_checks_service import (
+    AuditAnalysisConfig,
+    AuditFindingCandidate,
+    run_deterministic_audit_checks,
+)
+from app.services.audit_review_scoring_service import (
+    OVERALL_CHECK_CODE,
+    build_score_models,
+    calculate_audit_review_score,
+)
+from app.services.veeva_audit_mcp_client import VeevaAuditMcpClient, VeevaAuditMcpClientError
+
+
+DELETE_ACTION_TERMS = ("delete", "remove", "purge")
+PERMISSION_CHANGE_TERMS = ("role", "permission", "access", "security", "group")
+EXTRACTABLE_STATUSES = {AUDIT_REVIEW_STATUS_CREATED, AUDIT_REVIEW_STATUS_FAILED}
+ANALYZABLE_STATUSES = {AUDIT_REVIEW_STATUS_EXTRACTED, AUDIT_REVIEW_STATUS_ANALYZED}
+
+
+class AuditReviewServiceError(Exception):
+    def __init__(self, message: str, status_code: int = 400, data: dict[str, Any] | None = None) -> None:
+        super().__init__(message)
+        self.message = message
+        self.status_code = status_code
+        self.data = data or {}
+
+
+class AuditReviewNotFoundError(AuditReviewServiceError):
+    def __init__(self, message: str) -> None:
+        super().__init__(message, status_code=404)
+
+
+class AuditReviewValidationError(AuditReviewServiceError):
+    def __init__(self, message: str, data: dict[str, Any] | None = None) -> None:
+        super().__init__(message, status_code=400, data=data)
+
+
+class AuditReviewExtractionError(AuditReviewServiceError):
+    def __init__(self, message: str, data: dict[str, Any] | None = None) -> None:
+        super().__init__(message, status_code=502, data=data)
+
+
+def _strip_optional(value: str | None) -> str | None:
+    if value is None:
+        return None
+    stripped = value.strip()
+    return stripped or None
+
+
+def _limit(value: Any, max_length: int) -> str | None:
+    if value is None:
+        return None
+    text = str(value).strip()
+    if not text:
+        return None
+    return text[:max_length]
+
+
+def _safe_error_message(value: Any) -> str:
+    text = str(value or "Veeva MCP audit trail extraction failed.").strip()
+    return text[:1000]
+
+
+def _utc_now() -> datetime:
+    return datetime.now(UTC)
+
+
+def _to_utc(value: datetime) -> datetime:
+    if value.tzinfo is None or value.tzinfo.utcoffset(value) is None:
+        return value.replace(tzinfo=UTC)
+    return value.astimezone(UTC)
+
+
+def _iso_utc(value: datetime) -> str:
+    return _to_utc(value).replace(microsecond=0).isoformat().replace("+00:00", "Z")
+
+
+def build_audit_review_candidate_key(
+    asset_id: uuid.UUID,
+    audit_trail_type: str,
+    start_dt: datetime,
+    end_dt: datetime,
+) -> str:
+    return f"{asset_id}:{audit_trail_type}:{_iso_utc(start_dt)}:{_iso_utc(end_dt)}"
+
+
+def _build_review_candidate_key(asset_id: uuid.UUID, audit_trail_type: str, start_dt: datetime, end_dt: datetime) -> str:
+    return build_audit_review_candidate_key(asset_id, audit_trail_type, start_dt, end_dt)
+
+
+def _record_count_subquery():
+    return (
+        select(
+            AuditTrailRecord.job_id.label("job_id"),
+            func.count(AuditTrailRecord.record_id).label("record_count"),
+        )
+        .group_by(AuditTrailRecord.job_id)
+        .subquery()
+    )
+
+
+def _finding_count_subquery():
+    return (
+        select(
+            AuditReviewFinding.job_id.label("job_id"),
+            func.count(AuditReviewFinding.finding_id).label("finding_count"),
+        )
+        .group_by(AuditReviewFinding.job_id)
+        .subquery()
+    )
+
+
+def _overall_score_subquery():
+    return (
+        select(
+            AuditReviewScore.job_id.label("job_id"),
+            AuditReviewScore.overall_score.label("overall_score"),
+            AuditReviewScore.rating.label("rating"),
+        )
+        .where(AuditReviewScore.check_code == OVERALL_CHECK_CODE)
+        .subquery()
+    )
+
+
+def _job_with_count_query() -> Select[tuple[AuditReviewJob, int, int, int | None, str | None]]:
+    record_counts = _record_count_subquery()
+    finding_counts = _finding_count_subquery()
+    overall_scores = _overall_score_subquery()
+    return select(
+        AuditReviewJob,
+        func.coalesce(record_counts.c.record_count, 0).label("record_count"),
+        func.coalesce(finding_counts.c.finding_count, 0).label("finding_count"),
+        overall_scores.c.overall_score,
+        overall_scores.c.rating,
+    ).outerjoin(
+        record_counts,
+        AuditReviewJob.job_id == record_counts.c.job_id,
+    ).outerjoin(
+        finding_counts,
+        AuditReviewJob.job_id == finding_counts.c.job_id,
+    ).outerjoin(
+        overall_scores,
+        AuditReviewJob.job_id == overall_scores.c.job_id,
+    )
+
+
+async def _get_asset_by_id(db: AsyncSession, asset_id: uuid.UUID) -> Asset | None:
+    result = await db.execute(select(Asset).where(Asset.asset_uuid == asset_id))
+    return result.scalars().first()
+
+
+async def _require_asset(db: AsyncSession, asset_id: uuid.UUID) -> Asset:
+    asset = await _get_asset_by_id(db, asset_id)
+    if asset is None:
+        raise AuditReviewNotFoundError("Asset not found")
+    return asset
+
+
+async def _get_job_model(db: AsyncSession, job_id: uuid.UUID) -> AuditReviewJob | None:
+    result = await db.execute(select(AuditReviewJob).where(AuditReviewJob.job_id == job_id))
+    return result.scalars().first()
+
+
+async def _require_job(db: AsyncSession, job_id: uuid.UUID) -> AuditReviewJob:
+    job = await _get_job_model(db, job_id)
+    if job is None:
+        raise AuditReviewNotFoundError("Audit review job not found")
+    return job
+
+
+def _build_job_list_item(job: AuditReviewJob, record_count: int) -> AuditReviewJobListItem:
+    return AuditReviewJobListItem(
+        job_id=job.job_id,
+        asset_id=job.asset_id,
+        review_start_dt=job.review_start_dt,
+        review_end_dt=job.review_end_dt,
+        audit_trail_type=job.audit_trail_type,
+        status=job.status,
+        record_count=record_count,
+        created_dt=job.created_dt,
+        completed_at=job.completed_at,
+    )
+
+
+def _build_job_detail(
+    job: AuditReviewJob,
+    record_count: int,
+    finding_count: int,
+    overall_score: int | None,
+    rating: str | None,
+    latest_report: AuditReviewReport | None = None,
+) -> AuditReviewJobDetailResponse:
+    return AuditReviewJobDetailResponse(
+        job_id=job.job_id,
+        asset_id=job.asset_id,
+        review_candidate_key=job.review_candidate_key,
+        vault_dns=job.vault_dns,
+        veeva_instance_name=job.veeva_instance_name,
+        veeva_app_name=job.veeva_app_name,
+        audit_trail_type=job.audit_trail_type,
+        review_start_dt=job.review_start_dt,
+        review_end_dt=job.review_end_dt,
+        period_basis=job.period_basis,
+        trigger_mode=job.trigger_mode,
+        status=job.status,
+        input_snapshot_json=job.input_snapshot_json or {},
+        extraction_summary_json=job.extraction_summary_json or {},
+        analysis_summary_json=job.analysis_summary_json,
+        report_summary_json=job.report_summary_json,
+        error_message=job.error_message,
+        requested_by=job.requested_by,
+        started_at=job.started_at,
+        completed_at=job.completed_at,
+        created_by=job.created_by,
+        created_dt=job.created_dt,
+        modified_by=job.modified_by,
+        modified_dt=job.modified_dt,
+        record_count=record_count,
+        finding_count=finding_count,
+        overall_score=overall_score,
+        rating=rating,
+        latest_report_id=latest_report.report_id if latest_report is not None else None,
+        latest_report_status=latest_report.report_status if latest_report is not None else None,
+        latest_report_approval_status=latest_report.report_status if latest_report is not None else None,
+        latest_report_submitted_by=latest_report.submitted_by if latest_report is not None else None,
+        latest_report_submitted_dt=latest_report.submitted_dt if latest_report is not None else None,
+        latest_report_reviewed_by=latest_report.reviewed_by if latest_report is not None else None,
+        latest_report_reviewed_dt=latest_report.reviewed_dt if latest_report is not None else None,
+    )
+
+
+def _parse_event_timestamp(value: Any) -> tuple[datetime | None, str | None]:
+    if value is None:
+        return None, None
+    if isinstance(value, datetime):
+        parsed = _to_utc(value)
+        return parsed, parsed.tzname()
+
+    text = str(value).strip()
+    if not text:
+        return None, None
+
+    try:
+        parsed = datetime.fromisoformat(text.replace("Z", "+00:00"))
+    except ValueError:
+        return None, None
+
+    if parsed.tzinfo is None or parsed.tzinfo.utcoffset(parsed) is None:
+        parsed = parsed.replace(tzinfo=UTC)
+    parsed = parsed.astimezone(UTC)
+    return parsed, "UTC" if text.endswith("Z") else parsed.tzname()
+
+
+def _contains_any(value: str | None, terms: tuple[str, ...]) -> bool:
+    if not value:
+        return False
+    lowered = value.lower()
+    return any(term in lowered for term in terms)
+
+
+def _is_permission_change(action_type: str | None, object_type: str | None, field_name: str | None) -> bool:
+    return any(_contains_any(value, PERMISSION_CHANGE_TERMS) for value in (action_type, object_type, field_name))
+
+
+def _build_record_model(job: AuditReviewJob, item: dict[str, Any], created_dt: datetime) -> AuditTrailRecord:
+    event_timestamp, event_timezone = _parse_event_timestamp(item.get("event_timestamp"))
+    source_record_key = _limit(item.get("source_record_key"), 300)
+    action_type = _limit(item.get("action_type"), 150)
+    object_type = _limit(item.get("object_type"), 150)
+    field_name = _limit(item.get("field_name"), 250)
+
+    raw_payload = item.get("raw_payload")
+    if not isinstance(raw_payload, dict):
+        raw_payload = dict(item)
+
+    return AuditTrailRecord(
+        job_id=job.job_id,
+        asset_id=job.asset_id,
+        source_record_key=source_record_key,
+        event_timestamp=event_timestamp,
+        event_timezone=_limit(event_timezone, 50),
+        user_id=_limit(item.get("user_id"), 150),
+        user_name=_limit(item.get("user_name"), 250),
+        action_type=action_type,
+        object_type=object_type,
+        object_name=_limit(item.get("object_name"), 300),
+        object_id=_limit(item.get("object_id"), 150),
+        field_name=field_name,
+        old_value=None if item.get("old_value") is None else str(item.get("old_value")),
+        new_value=None if item.get("new_value") is None else str(item.get("new_value")),
+        is_delete_action=_contains_any(action_type, DELETE_ACTION_TERMS),
+        is_permission_change=_is_permission_change(action_type, object_type, field_name),
+        record_quality_status="VALID" if event_timestamp is not None and source_record_key is not None else "INCOMPLETE",
+        raw_payload_json=raw_payload,
+        created_dt=created_dt,
+    )
+
+
+def _build_record_response(record: AuditTrailRecord, include_raw: bool) -> dict[str, Any]:
+    payload = AuditTrailRecordResponse(
+        record_id=record.record_id,
+        job_id=record.job_id,
+        asset_id=record.asset_id,
+        source_record_key=record.source_record_key,
+        event_timestamp=record.event_timestamp,
+        event_timezone=record.event_timezone,
+        user_id=record.user_id,
+        user_name=record.user_name,
+        action_type=record.action_type,
+        object_type=record.object_type,
+        object_name=record.object_name,
+        object_id=record.object_id,
+        field_name=record.field_name,
+        old_value=record.old_value,
+        new_value=record.new_value,
+        is_delete_action=record.is_delete_action,
+        is_permission_change=record.is_permission_change,
+        record_quality_status=record.record_quality_status,
+        created_dt=record.created_dt,
+        raw_payload_json=None,
+    ).model_dump()
+    payload.pop("raw_payload_json", None)
+    return payload
+
+
+def _build_analysis_config(payload: AuditReviewAnalyzeRequest, job: AuditReviewJob) -> AuditAnalysisConfig:
+    return AuditAnalysisConfig(
+        business_timezone=payload.business_timezone,
+        business_start_hour=payload.business_start_hour,
+        business_end_hour=payload.business_end_hour,
+        audit_trail_type=job.audit_trail_type,
+    )
+
+
+def _build_finding_model(
+    job: AuditReviewJob,
+    candidate: AuditFindingCandidate,
+    created_dt: datetime,
+) -> AuditReviewFinding:
+    return AuditReviewFinding(
+        job_id=job.job_id,
+        asset_id=job.asset_id,
+        primary_record_id=candidate.record.record_id if candidate.record is not None else None,
+        check_code=candidate.check_code,
+        check_name=candidate.check_name,
+        finding_type=candidate.check_code,
+        severity=candidate.severity,
+        score_impact=candidate.score_impact,
+        finding_title=candidate.finding_title,
+        finding_summary=candidate.finding_summary,
+        title=candidate.finding_title,
+        description=candidate.finding_summary,
+        evidence_json=candidate.evidence_json,
+        source_record_count=candidate.source_record_count,
+        status="OPEN",
+        created_by=job.requested_by,
+        created_dt=created_dt,
+        modified_by=job.requested_by,
+        modified_dt=created_dt,
+    )
+
+
+def _build_finding_response(finding: AuditReviewFinding) -> dict[str, Any]:
+    return AuditReviewFindingResponse(
+        finding_id=finding.finding_id,
+        job_id=finding.job_id,
+        asset_id=finding.asset_id,
+        primary_record_id=finding.primary_record_id,
+        check_code=finding.check_code,
+        check_name=finding.check_name,
+        finding_type=finding.finding_type,
+        severity=finding.severity,
+        status=finding.status,
+        score_impact=finding.score_impact,
+        finding_title=finding.finding_title,
+        finding_summary=finding.finding_summary,
+        title=finding.title,
+        description=finding.description,
+        evidence_json=finding.evidence_json or {},
+        source_record_count=finding.source_record_count,
+        created_dt=finding.created_dt,
+    ).model_dump()
+
+
+def _build_score_response(score: AuditReviewScore) -> dict[str, Any]:
+    return AuditReviewScoreResponse(
+        score_id=score.score_id,
+        job_id=score.job_id,
+        asset_id=score.asset_id,
+        check_code=score.check_code,
+        check_name=score.check_name,
+        overall_score=score.overall_score,
+        rating=score.rating,
+        score_status=score.score_status,
+        source_record_count=score.source_record_count,
+        finding_count=score.finding_count,
+        penalty_per_finding=score.penalty_per_finding,
+        penalty_cap=score.penalty_cap,
+        raw_penalty=score.raw_penalty,
+        applied_penalty=score.applied_penalty,
+        sort_order=score.sort_order,
+        scoring_summary_json=score.scoring_summary_json or {},
+        created_dt=score.created_dt,
+    ).model_dump()
+
+
+async def create_audit_review_job(
+    db: AsyncSession,
+    asset_id: uuid.UUID,
+    payload: AuditReviewJobCreateRequest,
+    *,
+    period_basis: str = "MANUAL",
+    trigger_mode: str = "MANUAL",
+    input_snapshot_extra: dict[str, Any] | None = None,
+) -> AuditReviewJobCreateResponse:
+    asset = await _require_asset(db, asset_id)
+    if payload.review_end_dt <= payload.review_start_dt:
+        raise AuditReviewValidationError("review_end_dt must be after review_start_dt")
+
+    audit_trail_type = _strip_optional(payload.audit_trail_type) or DEFAULT_AUDIT_TRAIL_TYPE
+    now = _utc_now()
+    input_snapshot = {
+        "asset_id": str(asset.asset_uuid),
+        "asset_code": asset.asset_id,
+        "asset_name": asset.asset_name,
+        "audit_trail_type": audit_trail_type,
+        "review_start_dt": _iso_utc(payload.review_start_dt),
+        "review_end_dt": _iso_utc(payload.review_end_dt),
+        "veeva_instance_name": payload.veeva_instance_name,
+        "veeva_app_name": payload.veeva_app_name,
+        "vault_dns": payload.vault_dns,
+        "requested_by": payload.requested_by,
+    }
+    if input_snapshot_extra:
+        input_snapshot.update(input_snapshot_extra)
+    job = AuditReviewJob(
+        asset_id=asset.asset_uuid,
+        review_candidate_key=_build_review_candidate_key(
+            asset.asset_uuid,
+            audit_trail_type,
+            payload.review_start_dt,
+            payload.review_end_dt,
+        ),
+        vault_dns=payload.vault_dns,
+        veeva_instance_name=payload.veeva_instance_name,
+        veeva_app_name=payload.veeva_app_name,
+        audit_trail_type=audit_trail_type,
+        review_start_dt=payload.review_start_dt,
+        review_end_dt=payload.review_end_dt,
+        period_basis=period_basis,
+        trigger_mode=trigger_mode,
+        status=AUDIT_REVIEW_STATUS_CREATED,
+        input_snapshot_json=input_snapshot,
+        extraction_summary_json={},
+        requested_by=payload.requested_by,
+        created_by=payload.requested_by,
+        created_dt=now,
+        modified_by=payload.requested_by,
+        modified_dt=now,
+    )
+    db.add(job)
+    await db.commit()
+
+    return AuditReviewJobCreateResponse(job_id=job.job_id, asset_id=job.asset_id, status=job.status)
+
+
+async def list_audit_review_jobs_for_asset(db: AsyncSession, asset_id: uuid.UUID) -> list[AuditReviewJobListItem]:
+    await _require_asset(db, asset_id)
+    stmt = (
+        _job_with_count_query()
+        .where(AuditReviewJob.asset_id == asset_id)
+        .order_by(AuditReviewJob.created_dt.desc(), AuditReviewJob.job_id.desc())
+    )
+    result = await db.execute(stmt)
+    return [_build_job_list_item(job, int(record_count or 0)) for job, record_count, _, _, _ in result.all()]
+
+
+async def get_audit_review_job(db: AsyncSession, job_id: uuid.UUID) -> AuditReviewJobDetailResponse:
+    stmt = _job_with_count_query().where(AuditReviewJob.job_id == job_id)
+    result = await db.execute(stmt)
+    row = result.first()
+    if row is None:
+        raise AuditReviewNotFoundError("Audit review job not found")
+    job, record_count, finding_count, overall_score, rating = row
+    latest_report_result = await db.execute(
+        select(AuditReviewReport)
+        .where(AuditReviewReport.job_id == job.job_id)
+        .order_by(AuditReviewReport.created_dt.desc(), AuditReviewReport.report_id.desc())
+        .limit(1)
+    )
+    latest_report = latest_report_result.scalars().first()
+    return _build_job_detail(
+        job,
+        int(record_count or 0),
+        int(finding_count or 0),
+        overall_score,
+        rating,
+        latest_report,
+    )
+
+
+async def _mark_job_failed(
+    db: AsyncSession,
+    job: AuditReviewJob,
+    message: str,
+    *,
+    extraction_summary: dict[str, Any] | None = None,
+) -> None:
+    now = _utc_now()
+    job.status = AUDIT_REVIEW_STATUS_FAILED
+    job.error_message = _safe_error_message(message)
+    job.extraction_summary_json = extraction_summary or job.extraction_summary_json or {}
+    job.completed_at = now
+    job.modified_dt = now
+    await db.commit()
+
+
+async def extract_audit_review_job(
+    db: AsyncSession,
+    job_id: uuid.UUID,
+    mcp_client: VeevaAuditMcpClient | None = None,
+) -> AuditReviewExtractResponse:
+    job = await _require_job(db, job_id)
+    if job.status not in EXTRACTABLE_STATUSES:
+        raise AuditReviewValidationError(
+            "Audit review job can only be extracted when status is CREATED or FAILED.",
+            data={"job_id": str(job.job_id), "status": job.status},
+        )
+
+    client = mcp_client or VeevaAuditMcpClient()
+    now = _utc_now()
+    job.status = AUDIT_REVIEW_STATUS_EXTRACTING
+    job.started_at = now
+    job.completed_at = None
+    job.error_message = None
+    job.modified_dt = now
+    await db.commit()
+
+    request_payload = {
+        "audit_trail_type": job.audit_trail_type,
+        "review_start_dt": _iso_utc(job.review_start_dt),
+        "review_end_dt": _iso_utc(job.review_end_dt),
+        "events": [],
+        "objects": [],
+        "limit": 200,
+    }
+
+    try:
+        mcp_response = await client.get_audit_trail(request_payload)
+    except VeevaAuditMcpClientError as exc:
+        summary = {
+            "record_count": 0,
+            "audit_trail_type": job.audit_trail_type,
+            "mcp_base_url": client.base_url,
+            "failed_at": _iso_utc(_utc_now()),
+        }
+        await _mark_job_failed(db, job, exc.message, extraction_summary=summary)
+        raise AuditReviewExtractionError(exc.message, data=exc.data) from exc
+
+    if mcp_response.get("success") is not True:
+        mcp_message = _safe_error_message(mcp_response.get("message"))
+        summary = {
+            "record_count": 0,
+            "audit_trail_type": job.audit_trail_type,
+            "mcp_base_url": client.base_url,
+            "failed_at": _iso_utc(_utc_now()),
+        }
+        await _mark_job_failed(db, job, mcp_message, extraction_summary=summary)
+        raise AuditReviewExtractionError(
+            "Veeva MCP audit trail extraction failed.",
+            data={
+                "mcp_base_url": client.base_url,
+                "mcp_status_code": mcp_response.get("_mcp_status_code"),
+                "mcp_message": mcp_message,
+            },
+        )
+
+    mcp_data = mcp_response.get("data") or {}
+    records = mcp_data.get("records") if isinstance(mcp_data, dict) else None
+    if not isinstance(records, list):
+        message = "Veeva MCP audit trail response did not include a records list."
+        await _mark_job_failed(db, job, message)
+        raise AuditReviewExtractionError(message, data={"mcp_base_url": client.base_url})
+
+    extracted_at = _utc_now()
+    await db.execute(delete(AuditTrailRecord).where(AuditTrailRecord.job_id == job.job_id))
+    for item in records:
+        if isinstance(item, dict):
+            db.add(_build_record_model(job, item, extracted_at))
+
+    record_count = len([item for item in records if isinstance(item, dict)])
+    extraction_summary = {
+        "record_count": record_count,
+        "audit_trail_type": job.audit_trail_type,
+        "mcp_base_url": client.base_url,
+        "extracted_at": _iso_utc(extracted_at),
+    }
+    if isinstance(mcp_data, dict) and "record_count" in mcp_data:
+        extraction_summary["mcp_record_count"] = mcp_data["record_count"]
+
+    job.status = AUDIT_REVIEW_STATUS_EXTRACTED
+    job.extraction_summary_json = extraction_summary
+    job.error_message = None
+    job.completed_at = extracted_at
+    job.modified_dt = extracted_at
+    await db.commit()
+
+    return AuditReviewExtractResponse(
+        job_id=job.job_id,
+        asset_id=job.asset_id,
+        status=job.status,
+        record_count=record_count,
+        extraction_summary_json=extraction_summary,
+    )
+
+
+async def get_audit_review_job_records(
+    db: AsyncSession,
+    job_id: uuid.UUID,
+    *,
+    include_raw: bool = False,
+) -> list[dict[str, Any]]:
+    await _require_job(db, job_id)
+    stmt = (
+        select(AuditTrailRecord)
+        .where(AuditTrailRecord.job_id == job_id)
+        .order_by(AuditTrailRecord.event_timestamp.asc().nullslast(), AuditTrailRecord.created_dt.asc())
+    )
+    result = await db.execute(stmt)
+    return [_build_record_response(record, include_raw=include_raw) for record in result.scalars().all()]
+
+
+async def analyze_audit_review_job(
+    db: AsyncSession,
+    job_id: uuid.UUID,
+    payload: AuditReviewAnalyzeRequest,
+) -> AuditReviewAnalyzeResponse:
+    job = await _require_job(db, job_id)
+    if job.status not in ANALYZABLE_STATUSES:
+        raise AuditReviewValidationError(
+            "Audit review job can only be analyzed when status is EXTRACTED or ANALYZED.",
+            data={"job_id": str(job.job_id), "status": job.status},
+        )
+
+    records_result = await db.execute(
+        select(AuditTrailRecord)
+        .where(AuditTrailRecord.job_id == job.job_id)
+        .order_by(AuditTrailRecord.event_timestamp.asc().nullslast(), AuditTrailRecord.created_dt.asc())
+    )
+    records = list(records_result.scalars().all())
+
+    analysis_config = _build_analysis_config(payload, job)
+    try:
+        analysis_config.zone_info()
+    except ValueError as exc:
+        raise AuditReviewValidationError(str(exc), data={"business_timezone": payload.business_timezone}) from exc
+
+    started_at = _utc_now()
+    job.status = AUDIT_REVIEW_STATUS_ANALYZING
+    job.error_message = None
+    job.modified_dt = started_at
+    await db.commit()
+
+    check_results = run_deterministic_audit_checks(records, analysis_config)
+    scoring_result = calculate_audit_review_score(check_results, total_records_analyzed=len(records))
+    analyzed_at = _utc_now()
+
+    await db.execute(delete(AuditReviewFinding).where(AuditReviewFinding.job_id == job.job_id))
+    await db.execute(delete(AuditReviewScore).where(AuditReviewScore.job_id == job.job_id))
+
+    for check_result in check_results:
+        for candidate in check_result.findings:
+            db.add(_build_finding_model(job, candidate, analyzed_at))
+
+    for score_row in build_score_models(job, scoring_result, created_dt=analyzed_at):
+        db.add(score_row)
+
+    analysis_summary = {
+        **scoring_result.summary_dict(),
+        "analyzed_at": _iso_utc(analyzed_at),
+        "business_timezone": analysis_config.business_timezone,
+        "business_start_hour": analysis_config.business_start_hour,
+        "business_end_hour": analysis_config.business_end_hour,
+        "check_count": len(check_results),
+    }
+    job.status = AUDIT_REVIEW_STATUS_ANALYZED
+    job.analysis_summary_json = analysis_summary
+    job.error_message = None
+    job.completed_at = analyzed_at
+    job.modified_dt = analyzed_at
+    await db.commit()
+
+    return AuditReviewAnalyzeResponse(
+        job_id=job.job_id,
+        asset_id=job.asset_id,
+        status=job.status,
+        overall_score=scoring_result.overall_score,
+        rating=scoring_result.rating,
+        total_records_analyzed=scoring_result.total_records_analyzed,
+        total_findings=scoring_result.total_findings,
+        finding_counts_by_severity=scoring_result.finding_counts_by_severity,
+        score_breakdown=[item.to_dict() for item in scoring_result.score_breakdown],
+    )
+
+
+async def get_audit_review_job_findings(
+    db: AsyncSession,
+    job_id: uuid.UUID,
+    *,
+    severity: str | None = None,
+    check_code: str | None = None,
+    limit: int = 100,
+) -> list[dict[str, Any]]:
+    await _require_job(db, job_id)
+    stmt = select(AuditReviewFinding).where(AuditReviewFinding.job_id == job_id)
+    if severity:
+        stmt = stmt.where(func.upper(AuditReviewFinding.severity) == severity.strip().upper())
+    if check_code:
+        stmt = stmt.where(func.upper(AuditReviewFinding.check_code) == check_code.strip().upper())
+    stmt = stmt.order_by(
+        AuditReviewFinding.created_dt.asc(),
+        AuditReviewFinding.severity.asc().nullslast(),
+        AuditReviewFinding.finding_id.asc(),
+    ).limit(limit)
+    result = await db.execute(stmt)
+    return [_build_finding_response(finding) for finding in result.scalars().all()]
+
+
+async def get_audit_review_job_scores(
+    db: AsyncSession,
+    job_id: uuid.UUID,
+) -> list[dict[str, Any]]:
+    await _require_job(db, job_id)
+    stmt = (
+        select(AuditReviewScore)
+        .where(AuditReviewScore.job_id == job_id)
+        .order_by(AuditReviewScore.sort_order.asc(), AuditReviewScore.check_code.asc())
+    )
+    result = await db.execute(stmt)
+    return [_build_score_response(score) for score in result.scalars().all()]

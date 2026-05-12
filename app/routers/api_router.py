@@ -2,6 +2,7 @@ from fastapi import APIRouter, Depends, Query
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.database import get_db
+from app.routers.audit_review_router import router as audit_review_router
 from app.routers.authored_document_router import router as authored_document_router
 from app.routers.asset_group_router import router as asset_group_router
 from app.routers.asset_finance_router import router as asset_finance_router
@@ -67,6 +68,7 @@ api_router.include_router(asset_group_router)
 api_router.include_router(asset_finance_router)
 api_router.include_router(asset_location_router)
 api_router.include_router(asset_router)
+api_router.include_router(audit_review_router)
 api_router.include_router(asset_spec_router)
 api_router.include_router(authored_document_router)
 api_router.include_router(release_router)
