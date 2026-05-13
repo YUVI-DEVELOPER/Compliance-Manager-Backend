@@ -19,7 +19,14 @@ class AuditReviewScore(Base):
         Index("idx_audit_review_score_job_id", "job_id"),
         Index("idx_audit_review_score_asset_id", "asset_id"),
         Index("idx_audit_review_score_check_code", "check_code"),
-        Index("uq_audit_review_score_job_check_code", "job_id", "check_code", unique=True),
+        Index(
+            "uq_audit_review_score_scope_type_check",
+            "job_id",
+            "score_scope",
+            "audit_trail_type",
+            "check_code",
+            unique=True,
+        ),
     )
 
     score_id: Mapped[uuid.UUID] = mapped_column(
@@ -44,6 +51,13 @@ class AuditReviewScore(Base):
         nullable=False,
         server_default=text("'Overall Compliance Score'"),
     )
+    score_scope: Mapped[str] = mapped_column(String(50), nullable=False, server_default=text("'CHECKPOINT'"))
+    audit_trail_type: Mapped[str] = mapped_column(String(100), nullable=False, server_default=text("'ALL'"))
+    score_label: Mapped[str | None] = mapped_column(String(150), nullable=True)
+    applicability: Mapped[str | None] = mapped_column(String(30), nullable=True)
+    evaluated_record_count: Mapped[int] = mapped_column(Integer, nullable=False, server_default=text("0"))
+    skipped_record_count: Mapped[int] = mapped_column(Integer, nullable=False, server_default=text("0"))
+    no_data_count: Mapped[int] = mapped_column(Integer, nullable=False, server_default=text("0"))
     overall_score: Mapped[int | None] = mapped_column(Integer, nullable=True)
     rating: Mapped[str | None] = mapped_column(String(30), nullable=True)
     score_status: Mapped[str] = mapped_column(String(30), nullable=False, server_default=text("'NOT_SCORED'"))

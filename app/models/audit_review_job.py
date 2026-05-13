@@ -45,6 +45,13 @@ class AuditReviewJob(Base):
         nullable=False,
         server_default=text("'login_audit_trail'"),
     )
+    review_scope: Mapped[str] = mapped_column(String(50), nullable=False, server_default=text("'LOGIN_ONLY'"))
+    selected_audit_trail_types_json: Mapped[list[str]] = mapped_column(
+        JSONB,
+        nullable=False,
+        default=list,
+        server_default=text("'[\"login_audit_trail\"]'::jsonb"),
+    )
     review_start_dt: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     review_end_dt: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     period_basis: Mapped[str] = mapped_column(String(30), nullable=False, server_default=text("'MANUAL'"))

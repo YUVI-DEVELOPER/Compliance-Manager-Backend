@@ -146,7 +146,7 @@ def _score_rows(scores: list[AuditReviewScore], report_json: dict[str, Any]) -> 
                 "status": score.score_status,
             }
             for score in scores
-            if score.check_code != OVERALL_CHECK_CODE
+            if score.score_scope == "CHECKPOINT"
         ]
 
     return [

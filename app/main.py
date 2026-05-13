@@ -13,6 +13,7 @@ from app.core.database import engine
 from app.core.db_migrations import upgrade_to_head_async
 from app.core.logging_config import configure_app_logging
 from app.routers.api_router import api_router
+from app.services.audit_review_scheduler_service import process_due_audit_review_schedules_background
 from app.services.document_vectorization_service import process_queued_document_vectorizations_background
 
 settings = get_settings()
@@ -49,13 +50,23 @@ async def lifespan(_: FastAPI):
     if settings.RUN_MIGRATIONS_ON_STARTUP:
         await upgrade_to_head_async()
     vectorization_resume_task = None
+    audit_review_scheduler_task = None
     if settings.DOCUMENT_VECTORIZATION_ENABLED and settings.DOCUMENT_VECTORIZATION_RESUME_ON_STARTUP:
         vectorization_resume_task = asyncio.create_task(process_queued_document_vectorizations_background())
+    if settings.AUDIT_REVIEW_SCHEDULER_ENABLED:
+        audit_review_scheduler_task = asyncio.create_task(
+            process_due_audit_review_schedules_background(
+                poll_interval_seconds=settings.AUDIT_REVIEW_SCHEDULER_INTERVAL_SECONDS,
+                initial_delay_seconds=settings.AUDIT_REVIEW_SCHEDULER_INITIAL_DELAY_SECONDS,
+            )
+        )
     try:
         yield
     finally:
         if vectorization_resume_task is not None and not vectorization_resume_task.done():
             vectorization_resume_task.cancel()
+        if audit_review_scheduler_task is not None and not audit_review_scheduler_task.done():
+            audit_review_scheduler_task.cancel()
         await engine.dispose()
 
 

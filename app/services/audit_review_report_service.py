@@ -28,6 +28,12 @@ from app.schemas.audit_review_schema import (
     AuditReviewReportReviewDecisionRequest,
     AuditReviewReportSubmitReviewRequest,
 )
+from app.services.audit_review_metadata import (
+    PARAMETER_CARD_METADATA,
+    REVIEW_SCOPE_FULL_GXP,
+    resolve_review_scope,
+    score_label_for_scope,
+)
 from app.services.audit_review_scoring_service import OVERALL_CHECK_CODE
 from app.services.audit_review_service import AuditReviewNotFoundError, AuditReviewValidationError
 
@@ -47,6 +53,10 @@ SYSTEM_NOTES = [
     "Deterministic checks were used for scoring.",
     "Human QA/Compliance review is required before final approval.",
 ]
+SCOPE_DISCLAIMER = (
+    "This report covers only the selected audit trail scope. It should not be interpreted as a full GxP audit "
+    "trail review unless all supported audit trail types were selected."
+)
 
 
 def _utc_now() -> datetime:
@@ -82,6 +92,31 @@ def _safe_int(value: Any, fallback: int = 0) -> int:
 def _markdown_cell(value: Any) -> str:
     text = _safe_str(value, "N/A")
     return text.replace("|", "\\|").replace("\r", " ").replace("\n", " ")
+
+
+def _job_selected_types(job: AuditReviewJob) -> list[str]:
+    value = job.selected_audit_trail_types_json
+    if isinstance(value, list) and value:
+        return [str(item) for item in value if str(item).strip()]
+    return [job.audit_trail_type or "login_audit_trail"]
+
+
+def _job_scope(job: AuditReviewJob) -> str:
+    try:
+        return resolve_review_scope(job.review_scope, _job_selected_types(job), job.audit_trail_type)
+    except Exception:
+        return "CUSTOM"
+
+
+def _coverage_by_type(job: AuditReviewJob) -> dict[str, Any]:
+    summary = job.extraction_summary_json or {}
+    audit_types = summary.get("audit_types") if isinstance(summary, dict) else None
+    if isinstance(audit_types, dict):
+        return audit_types
+    return {
+        audit_trail_type: {"status": job.status, "record_count": 0}
+        for audit_trail_type in _job_selected_types(job)
+    }
 
 
 async def _require_asset(db: AsyncSession, asset_id: uuid.UUID) -> Asset:
@@ -171,9 +206,9 @@ async def _count_records(db: AsyncSession, job_id: uuid.UUID) -> int:
 async def _load_findings_with_traceability(
     db: AsyncSession,
     job_id: uuid.UUID,
-) -> list[tuple[AuditReviewFinding, str | None]]:
+) -> list[tuple[AuditReviewFinding, str | None, str | None]]:
     result = await db.execute(
-        select(AuditReviewFinding, AuditTrailRecord.source_record_key)
+        select(AuditReviewFinding, AuditTrailRecord.source_record_key, AuditTrailRecord.audit_trail_type)
         .outerjoin(AuditTrailRecord, AuditReviewFinding.primary_record_id == AuditTrailRecord.record_id)
         .where(AuditReviewFinding.job_id == job_id)
         .order_by(AuditReviewFinding.created_dt.asc(), AuditReviewFinding.finding_id.asc())
@@ -202,7 +237,10 @@ def _overall_score_and_rating(
     job: AuditReviewJob,
     scores: list[AuditReviewScore],
 ) -> tuple[int, str]:
-    overall_row = next((score for score in scores if score.check_code == OVERALL_CHECK_CODE), None)
+    overall_row = next(
+        (score for score in scores if score.check_code == OVERALL_CHECK_CODE and score.score_scope == "OVERALL"),
+        None,
+    )
     analysis_summary = job.analysis_summary_json or {}
     overall_score = (
         overall_row.overall_score
@@ -217,8 +255,8 @@ def _overall_score_and_rating(
     return int(overall_score), rating
 
 
-def _severity_counts(findings: list[tuple[AuditReviewFinding, str | None]]) -> dict[str, int]:
-    counter = Counter(_safe_str(finding.severity, "LOW").upper() for finding, _ in findings)
+def _severity_counts(findings: list[tuple[AuditReviewFinding, str | None, str | None]]) -> dict[str, int]:
+    counter = Counter(_safe_str(row[0].severity, "LOW").upper() for row in findings)
     return {
         "critical": int(counter.get("CRITICAL", 0)),
         "high": int(counter.get("HIGH", 0)),
@@ -232,25 +270,39 @@ def _check_summary(scores: list[AuditReviewScore]) -> list[dict[str, Any]]:
         {
             "check_code": score.check_code,
             "check_name": score.check_name,
+            "score_scope": score.score_scope,
+            "audit_trail_type": score.audit_trail_type,
+            "applicability": score.applicability,
+            "evaluated_record_count": score.evaluated_record_count,
+            "skipped_record_count": score.skipped_record_count,
             "finding_count": score.finding_count,
             "penalty_points": score.applied_penalty,
             "status": score.score_status,
         }
         for score in scores
-        if score.check_code != OVERALL_CHECK_CODE
+        if score.score_scope == "CHECKPOINT"
     ]
 
 
-def _key_findings(findings: list[tuple[AuditReviewFinding, str | None]]) -> list[dict[str, Any]]:
+def _findings_by_audit_type(findings: list[tuple[AuditReviewFinding, str | None, str | None]]) -> dict[str, int]:
+    counter = Counter((finding.audit_trail_type or record_type or "unspecified") for finding, _, record_type in findings)
+    return {key: int(value) for key, value in sorted(counter.items())}
+
+
+def _key_findings(findings: list[tuple[AuditReviewFinding, str | None, str | None]]) -> list[dict[str, Any]]:
     key_findings: list[dict[str, Any]] = []
-    for finding, source_record_key in findings[:KEY_FINDINGS_LIMIT]:
+    for finding, source_record_key, audit_trail_type in findings[:KEY_FINDINGS_LIMIT]:
         traceability = {
             "record_id": str(finding.primary_record_id) if finding.primary_record_id else None,
             "source_record_key": source_record_key,
+            "audit_trail_type": finding.audit_trail_type or audit_trail_type,
         }
         key_findings.append(
             {
                 "check_code": finding.check_code,
+                "audit_trail_type": finding.audit_trail_type or audit_trail_type,
+                "parameter_code": finding.parameter_code,
+                "checkpoint_code": finding.checkpoint_code,
                 "severity": _safe_str(finding.severity, "LOW").upper(),
                 "finding_title": finding.finding_title or finding.title or finding.check_name,
                 "finding_summary": finding.finding_summary or finding.description or "",
@@ -274,6 +326,7 @@ def _report_summary(
         "total_records_reviewed": execution_summary["total_records_reviewed"],
         "total_findings": execution_summary["total_findings"],
         "overall_score": execution_summary["overall_score"],
+        "score_label": execution_summary.get("score_label"),
         "rating": execution_summary["rating"],
         "finding_summary": report_json["finding_summary"],
         "approval_status": AUDIT_REVIEW_REPORT_STATUS_DRAFT,
@@ -289,13 +342,51 @@ def _build_report_json(
     job: AuditReviewJob,
     *,
     total_records_reviewed: int,
-    findings: list[tuple[AuditReviewFinding, str | None]],
+    findings: list[tuple[AuditReviewFinding, str | None, str | None]],
     scores: list[AuditReviewScore],
     overall_score: int,
     rating: str,
 ) -> dict[str, Any]:
     asset = job.asset
     finding_summary = _severity_counts(findings)
+    selected_types = _job_selected_types(job)
+    review_scope = _job_scope(job)
+    analysis_summary = job.analysis_summary_json or {}
+    audit_type_scores = [
+        score.scoring_summary_json or {}
+        for score in scores
+        if score.score_scope == "AUDIT_TYPE"
+    ]
+    checkpoint_scores = [
+        score.scoring_summary_json or {}
+        for score in scores
+        if score.score_scope == "CHECKPOINT"
+    ]
+    records_by_type = {
+        audit_trail_type: _safe_int((coverage or {}).get("record_count"), 0)
+        for audit_trail_type, coverage in _coverage_by_type(job).items()
+        if isinstance(coverage, dict)
+    }
+    checklist_applicability = analysis_summary.get("checklist_applicability")
+    if not isinstance(checklist_applicability, list):
+        checklist_applicability = checkpoint_scores
+    parameter_cards = []
+    for parameter in sorted(PARAMETER_CARD_METADATA.values(), key=lambda item: item["sort_order"]):
+        check_codes = set(parameter.get("check_codes", []))
+        related = [item for item in checklist_applicability if isinstance(item, dict) and item.get("check_code") in check_codes]
+        statuses = {str(item.get("applicability") or item.get("score_status") or "NO_DATA") for item in related}
+        if not related:
+            status = "NOT_APPLICABLE"
+        elif "PARTIAL" in statuses:
+            status = "PARTIAL"
+        elif "ACTIVE" in statuses or "PASS" in statuses or "FAIL" in statuses:
+            status = "ACTIVE"
+        elif "NO_DATA" in statuses:
+            status = "NO_DATA"
+        else:
+            status = "NOT_APPLICABLE"
+        parameter_cards.append({**parameter, "status": status})
+
     return {
         "title": REPORT_TITLE,
         "asset": {
@@ -304,7 +395,9 @@ def _build_report_json(
         },
         "review_scope": {
             "job_id": str(job.job_id),
+            "review_scope": review_scope,
             "audit_trail_type": job.audit_trail_type,
+            "selected_audit_trail_types": selected_types,
             "review_start_dt": _iso_datetime(job.review_start_dt),
             "review_end_dt": _iso_datetime(job.review_end_dt),
             "veeva_instance_name": job.veeva_instance_name,
@@ -312,13 +405,26 @@ def _build_report_json(
         },
         "execution_summary": {
             "total_records_reviewed": total_records_reviewed,
+            "records_by_audit_type": records_by_type,
+            "extraction_coverage_by_audit_type": _coverage_by_type(job),
             "total_findings": len(findings),
+            "findings_by_audit_type": _findings_by_audit_type(findings),
             "overall_score": overall_score,
+            "score_label": score_label_for_scope(review_scope, selected_types),
             "rating": rating,
         },
         "finding_summary": finding_summary,
+        "checklist_applicability": checklist_applicability,
+        "audit_trail_parameters_reviewed": parameter_cards,
+        "checkpoint_scores": checkpoint_scores,
+        "audit_type_scores": audit_type_scores,
         "check_summary": _check_summary(scores),
         "key_findings": _key_findings(findings),
+        "qa_decision": {
+            "status": "PENDING_QA_REVIEW",
+            "approval_status": "DRAFT",
+        },
+        "scope_disclaimer": None if review_scope == REVIEW_SCOPE_FULL_GXP else SCOPE_DISCLAIMER,
         "recommendations": RECOMMENDATIONS,
         "system_notes": SYSTEM_NOTES,
     }
@@ -333,6 +439,9 @@ def _format_traceability(finding: dict[str, Any]) -> str:
         parts.append(f"record_id={record_id}")
     if source_record_key:
         parts.append(f"source_record_key={source_record_key}")
+    audit_trail_type = traceability.get("audit_trail_type")
+    if audit_trail_type:
+        parts.append(f"audit_trail_type={audit_trail_type}")
     return "; ".join(parts) if parts else "traceability unavailable"
 
 
@@ -347,9 +456,10 @@ def _build_report_markdown(report_json: dict[str, Any], job: AuditReviewJob) -> 
         "## 1. Executive Summary",
         f"- Asset: {_safe_str(asset.get('asset_name'), 'N/A')} ({_safe_str(asset.get('asset_id'), 'N/A')})",
         f"- Review Period: {_safe_str(scope.get('review_start_dt'), 'N/A')} to {_safe_str(scope.get('review_end_dt'), 'N/A')}",
-        f"- Audit Trail Type: {_safe_str(scope.get('audit_trail_type'), 'N/A')}",
+        f"- Review Scope: {_safe_str(scope.get('review_scope'), 'N/A')}",
+        f"- Selected Audit Trail Types: {_safe_str(', '.join(scope.get('selected_audit_trail_types') or []), 'N/A')}",
         f"- Total Records Reviewed: {execution['total_records_reviewed']}",
-        f"- Overall Compliance Score: {execution['overall_score']}",
+        f"- {_safe_str(execution.get('score_label'), 'Audit Review Score')}: {execution['overall_score']}",
         f"- Rating: {execution['rating']}",
         "",
         "## 2. Review Scope",
@@ -359,10 +469,49 @@ def _build_report_markdown(report_json: dict[str, Any], job: AuditReviewJob) -> 
         f"- Review End: {_safe_str(scope.get('review_end_dt'), 'N/A')}",
         f"- Trigger Mode: {_safe_str(job.trigger_mode, 'N/A')}",
         "",
-        "## 3. Compliance Score Summary",
+        "## 3. Extraction Coverage",
+        "| Audit Trail Type | Status | Records |",
+        "| --- | --- | ---: |",
+    ]
+
+    coverage = execution.get("extraction_coverage_by_audit_type") or {}
+    if isinstance(coverage, dict):
+        for audit_trail_type, item in coverage.items():
+            row = item if isinstance(item, dict) else {}
+            lines.append(
+                "| "
+                f"{_markdown_cell(audit_trail_type)} | "
+                f"{_markdown_cell(row.get('status'))} | "
+                f"{_markdown_cell(row.get('record_count'))} |"
+            )
+
+    lines.extend(
+        [
+            "",
+            "## 4. Checklist Applicability",
+            "| Check | Applicability | Evaluated | Skipped |",
+            "| --- | --- | ---: | ---: |",
+        ]
+    )
+    for item in report_json.get("checklist_applicability") or []:
+        if not isinstance(item, dict):
+            continue
+        lines.append(
+            "| "
+            f"{_markdown_cell(item.get('check_name') or item.get('check_code'))} | "
+            f"{_markdown_cell(item.get('applicability') or item.get('score_status'))} | "
+            f"{_markdown_cell(item.get('evaluated_record_count'))} | "
+            f"{_markdown_cell(item.get('skipped_record_count'))} |"
+        )
+
+    lines.extend(
+        [
+            "",
+            "## 5. Compliance Score Summary",
         "| Check | Findings | Penalty | Status |",
         "| --- | ---: | ---: | --- |",
-    ]
+        ]
+    )
 
     for check in report_json["check_summary"]:
         lines.append(
@@ -376,7 +525,7 @@ def _build_report_markdown(report_json: dict[str, Any], job: AuditReviewJob) -> 
     lines.extend(
         [
             "",
-            "## 4. Findings Summary",
+            "## 6. Findings Summary",
             "| Severity | Count |",
             "| --- | ---: |",
         ]
@@ -384,7 +533,15 @@ def _build_report_markdown(report_json: dict[str, Any], job: AuditReviewJob) -> 
     for severity in ("critical", "high", "medium", "low"):
         lines.append(f"| {severity.upper()} | {report_json['finding_summary'].get(severity, 0)} |")
 
-    lines.extend(["", "## 5. Key Findings"])
+    lines.extend(["", "## 7. Findings By Audit Type", "| Audit Trail Type | Count |", "| --- | ---: |"])
+    findings_by_type = execution.get("findings_by_audit_type") or {}
+    if isinstance(findings_by_type, dict) and findings_by_type:
+        for audit_trail_type, count in findings_by_type.items():
+            lines.append(f"| {_markdown_cell(audit_trail_type)} | {_markdown_cell(count)} |")
+    else:
+        lines.append("| None | 0 |")
+
+    lines.extend(["", "## 8. Key Findings"])
     key_findings = report_json["key_findings"]
     if not key_findings:
         lines.append("- No findings were identified by deterministic checks.")
@@ -407,18 +564,56 @@ def _build_report_markdown(report_json: dict[str, Any], job: AuditReviewJob) -> 
     lines.extend(
         [
             "",
-            "## 6. Recommendations",
+            "## 9. Checkpoint Scores",
+            "| Checkpoint | Score Status | Applicability |",
+            "| --- | --- | --- |",
+        ]
+    )
+    for item in report_json.get("checkpoint_scores") or []:
+        if not isinstance(item, dict):
+            continue
+        lines.append(
+            "| "
+            f"{_markdown_cell(item.get('check_name') or item.get('check_code'))} | "
+            f"{_markdown_cell(item.get('score_status'))} | "
+            f"{_markdown_cell(item.get('applicability'))} |"
+        )
+
+    lines.extend(
+        [
+            "",
+            "## 10. Audit Type Scores",
+            "| Audit Trail Type | Score | Rating |",
+            "| --- | ---: | --- |",
+        ]
+    )
+    for item in report_json.get("audit_type_scores") or []:
+        if not isinstance(item, dict):
+            continue
+        lines.append(
+            "| "
+            f"{_markdown_cell(item.get('audit_trail_type'))} | "
+            f"{_markdown_cell(item.get('overall_score'))} | "
+            f"{_markdown_cell(item.get('rating'))} |"
+        )
+
+    lines.extend(
+        [
+            "",
+            "## 11. Recommendations",
             *[f"- {recommendation}" for recommendation in report_json["recommendations"]],
             "",
-            "## 7. Reviewer Notes",
+            "## 12. Reviewer Notes",
             "Pending QA / Compliance review.",
             "",
-            "## 8. System Notes",
+            "## 13. System Notes",
             "- Draft only.",
             "- AI was not used to generate this report.",
             "- Human review required before approval.",
         ]
     )
+    if report_json.get("scope_disclaimer"):
+        lines.extend(["", "## 14. Scope Disclaimer", _safe_str(report_json.get("scope_disclaimer"))])
     return "\n".join(lines)
 
 

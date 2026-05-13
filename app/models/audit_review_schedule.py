@@ -3,7 +3,7 @@ from datetime import datetime
 from typing import TYPE_CHECKING
 
 from sqlalchemy import Boolean, DateTime, ForeignKey, Index, Integer, String, func, text
-from sqlalchemy.dialects.postgresql import UUID
+from sqlalchemy.dialects.postgresql import JSONB, UUID
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.core.database import Base
@@ -41,6 +41,13 @@ class AuditReviewSchedule(Base):
         String(100),
         nullable=False,
         server_default=text("'login_audit_trail'"),
+    )
+    review_scope: Mapped[str] = mapped_column(String(50), nullable=False, server_default=text("'LOGIN_ONLY'"))
+    selected_audit_trail_types_json: Mapped[list[str]] = mapped_column(
+        JSONB,
+        nullable=False,
+        default=list,
+        server_default=text("'[\"login_audit_trail\"]'::jsonb"),
     )
     frequency: Mapped[str] = mapped_column(String(30), nullable=False)
     review_window_days: Mapped[int | None] = mapped_column(Integer, nullable=True)

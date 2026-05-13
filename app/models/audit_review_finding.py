@@ -58,6 +58,9 @@ class AuditReviewFinding(Base):
         nullable=False,
         server_default=text("'Unspecified Finding'"),
     )
+    audit_trail_type: Mapped[str | None] = mapped_column(String(100), nullable=True)
+    parameter_code: Mapped[str | None] = mapped_column(String(80), nullable=True)
+    checkpoint_code: Mapped[str | None] = mapped_column(String(80), nullable=True)
     finding_type: Mapped[str | None] = mapped_column(String(80), nullable=True)
     severity: Mapped[str | None] = mapped_column(String(30), nullable=True)
     score_impact: Mapped[int] = mapped_column(Integer, nullable=False, server_default=text("0"))

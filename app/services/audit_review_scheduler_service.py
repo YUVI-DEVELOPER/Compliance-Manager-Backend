@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import asyncio
 import calendar
+import logging
 import re
 import uuid
 from dataclasses import dataclass
@@ -12,13 +14,13 @@ from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.database import SessionLocal
 from app.models.asset import Asset
 from app.models.audit_review_job import AuditReviewJob
 from app.models.audit_review_report import AuditReviewReport
 from app.models.audit_review_schedule import AuditReviewSchedule
 from app.models.audit_review_schedule_run import AuditReviewScheduleRun
 from app.schemas.audit_review_schema import (
-    AUDIT_REVIEW_REPORT_STATUS_DRAFT,
     AUDIT_REVIEW_SCHEDULE_RUN_STATUS_COMPLETED,
     AUDIT_REVIEW_SCHEDULE_RUN_STATUS_FAILED,
     AUDIT_REVIEW_SCHEDULE_RUN_STATUS_SKIPPED,
@@ -28,6 +30,9 @@ from app.schemas.audit_review_schema import (
     AuditReviewJobCreateRequest,
     AuditReviewJobDetailResponse,
     AuditReviewReportGenerateResponse,
+    AuditReviewReportListItem,
+    AuditReviewReportReviewDecisionRequest,
+    AuditReviewReportSubmitReviewRequest,
     AuditReviewSchedulePatchRequest,
     AuditReviewSchedulerRunDueResponse,
     AuditReviewScheduleResponse,
@@ -36,7 +41,16 @@ from app.schemas.audit_review_schema import (
     AuditReviewScheduleUpsertRequest,
     DEFAULT_AUDIT_TRAIL_TYPE,
 )
-from app.services.audit_review_report_service import generate_audit_review_report
+from app.services.audit_review_report_service import (
+    approve_audit_review_report,
+    generate_audit_review_report,
+    submit_audit_review_report_for_review,
+)
+from app.services.audit_review_metadata import (
+    AuditReviewMetadataError,
+    get_selected_audit_trail_types,
+    resolve_review_scope,
+)
 from app.services.audit_review_service import (
     AuditReviewNotFoundError,
     AuditReviewServiceError,
@@ -53,6 +67,7 @@ DEFAULT_SCHEDULE_TIMEZONE = "Asia/Kolkata"
 DEFAULT_BUSINESS_START_HOUR = 9
 DEFAULT_BUSINESS_END_HOUR = 18
 DEFAULT_REVIEW_WINDOW_DAYS = 30
+DEFAULT_SCHEDULER_ACTOR = "audit-review-scheduler"
 STARTED_RUN_STALE_AFTER = timedelta(hours=6)
 FIXED_TIMEZONE_FALLBACKS: dict[str, tzinfo] = {
     "Asia/Kolkata": timezone(timedelta(hours=5, minutes=30), "Asia/Kolkata"),
@@ -60,6 +75,7 @@ FIXED_TIMEZONE_FALLBACKS: dict[str, tzinfo] = {
 }
 SECRET_PATTERN = re.compile(r"(?i)\b(password|passwd|secret|token|api[_-]?key|session_id)=([^&\s]+)")
 BEARER_PATTERN = re.compile(r"(?i)\bBearer\s+[A-Za-z0-9._~+/=-]+")
+logger = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True)
@@ -68,6 +84,8 @@ class ScheduleExecution:
     schedule_id: uuid.UUID
     asset_id: uuid.UUID
     audit_trail_type: str
+    review_scope: str
+    selected_audit_trail_types: list[str]
     vault_dns: str | None
     veeva_instance_name: str | None
     veeva_app_name: str | None
@@ -110,6 +128,26 @@ def _safe_error_message(value: Any) -> str:
     text = SECRET_PATTERN.sub(r"\1=***", text)
     text = BEARER_PATTERN.sub("Bearer ***", text)
     return text[:1000]
+
+
+def _resolve_schedule_selection(
+    review_scope: str | None,
+    selected_audit_trail_types: list[str] | None,
+    audit_trail_type: str | None,
+) -> tuple[str, list[str]]:
+    try:
+        selected = get_selected_audit_trail_types(review_scope, selected_audit_trail_types, audit_trail_type)
+        scope = resolve_review_scope(review_scope, selected, audit_trail_type)
+    except AuditReviewMetadataError as exc:
+        raise AuditReviewValidationError(exc.message, data=exc.data) from exc
+    return scope, selected
+
+
+def _schedule_selected_types(schedule: AuditReviewSchedule) -> list[str]:
+    value = schedule.selected_audit_trail_types_json
+    if isinstance(value, list) and value:
+        return [str(item) for item in value if str(item).strip()]
+    return [schedule.audit_trail_type or DEFAULT_AUDIT_TRAIL_TYPE]
 
 
 def _zone_info(timezone_name: str | None) -> tzinfo:
@@ -191,6 +229,8 @@ def _schedule_summary(schedule: AuditReviewSchedule) -> dict[str, Any]:
         "schedule_id": str(schedule.schedule_id),
         "asset_id": str(schedule.asset_id),
         "audit_trail_type": schedule.audit_trail_type,
+        "review_scope": schedule.review_scope,
+        "selected_audit_trail_types": _schedule_selected_types(schedule),
         "frequency": schedule.frequency,
         "review_window_days": schedule.review_window_days,
         "timezone": schedule.timezone,
@@ -213,6 +253,8 @@ def _build_schedule_response(schedule: AuditReviewSchedule) -> AuditReviewSchedu
         veeva_instance_name=schedule.veeva_instance_name,
         veeva_app_name=schedule.veeva_app_name,
         audit_trail_type=schedule.audit_trail_type,
+        review_scope=schedule.review_scope,
+        selected_audit_trail_types=_schedule_selected_types(schedule),
         frequency=schedule.frequency,
         review_window_days=schedule.review_window_days,
         next_run_dt=schedule.next_run_dt,
@@ -301,11 +343,17 @@ async def _find_matching_schedule(
     asset_id: uuid.UUID,
     payload: AuditReviewScheduleUpsertRequest,
 ) -> AuditReviewSchedule | None:
+    review_scope, selected_types = _resolve_schedule_selection(
+        payload.review_scope,
+        payload.selected_audit_trail_types,
+        payload.audit_trail_type,
+    )
     result = await db.execute(
         select(AuditReviewSchedule)
         .where(
             AuditReviewSchedule.asset_id == asset_id,
-            AuditReviewSchedule.audit_trail_type == payload.audit_trail_type,
+            AuditReviewSchedule.audit_trail_type == (selected_types[0] if selected_types else payload.audit_trail_type),
+            AuditReviewSchedule.review_scope == review_scope,
             AuditReviewSchedule.vault_dns.isnot_distinct_from(payload.vault_dns),
             AuditReviewSchedule.veeva_instance_name.isnot_distinct_from(payload.veeva_instance_name),
             AuditReviewSchedule.veeva_app_name.isnot_distinct_from(payload.veeva_app_name),
@@ -323,11 +371,18 @@ def _apply_schedule_values(
     actor: str | None,
     now: datetime,
 ) -> None:
+    review_scope, selected_types = _resolve_schedule_selection(
+        payload.review_scope,
+        payload.selected_audit_trail_types,
+        payload.audit_trail_type,
+    )
     schedule.enabled = payload.enabled
     schedule.vault_dns = payload.vault_dns
     schedule.veeva_instance_name = payload.veeva_instance_name
     schedule.veeva_app_name = payload.veeva_app_name
-    schedule.audit_trail_type = payload.audit_trail_type or DEFAULT_AUDIT_TRAIL_TYPE
+    schedule.audit_trail_type = selected_types[0] if selected_types else DEFAULT_AUDIT_TRAIL_TYPE
+    schedule.review_scope = review_scope
+    schedule.selected_audit_trail_types_json = selected_types
     schedule.frequency = payload.frequency
     schedule.review_window_days = payload.review_window_days
     schedule.next_run_dt = payload.next_run_dt or now
@@ -353,6 +408,11 @@ async def upsert_audit_review_schedule(
     await _require_asset(db, asset_id)
     now = _utc_now()
     actor = payload.created_by
+    review_scope, selected_types = _resolve_schedule_selection(
+        payload.review_scope,
+        payload.selected_audit_trail_types,
+        payload.audit_trail_type,
+    )
     schedule = await _find_matching_schedule(db, asset_id, payload)
     if schedule is None:
         schedule = AuditReviewSchedule(
@@ -361,7 +421,9 @@ async def upsert_audit_review_schedule(
             vault_dns=payload.vault_dns,
             veeva_instance_name=payload.veeva_instance_name,
             veeva_app_name=payload.veeva_app_name,
-            audit_trail_type=payload.audit_trail_type or DEFAULT_AUDIT_TRAIL_TYPE,
+            audit_trail_type=selected_types[0] if selected_types else DEFAULT_AUDIT_TRAIL_TYPE,
+            review_scope=review_scope,
+            selected_audit_trail_types_json=selected_types,
             frequency=payload.frequency,
             review_window_days=payload.review_window_days,
             next_run_dt=payload.next_run_dt or now,
@@ -405,8 +467,21 @@ async def update_audit_review_schedule(
 
     if "enabled" in fields_set and payload.enabled is not None:
         schedule.enabled = payload.enabled
-    if "audit_trail_type" in fields_set and payload.audit_trail_type is not None:
-        schedule.audit_trail_type = payload.audit_trail_type
+    if (
+        "audit_trail_type" in fields_set
+        or "review_scope" in fields_set
+        or "selected_audit_trail_types" in fields_set
+    ):
+        review_scope, selected_types = _resolve_schedule_selection(
+            payload.review_scope if "review_scope" in fields_set else schedule.review_scope,
+            payload.selected_audit_trail_types
+            if "selected_audit_trail_types" in fields_set
+            else _schedule_selected_types(schedule),
+            payload.audit_trail_type if payload.audit_trail_type is not None else schedule.audit_trail_type,
+        )
+        schedule.audit_trail_type = selected_types[0] if selected_types else DEFAULT_AUDIT_TRAIL_TYPE
+        schedule.review_scope = review_scope
+        schedule.selected_audit_trail_types_json = selected_types
     if "veeva_instance_name" in fields_set:
         schedule.veeva_instance_name = payload.veeva_instance_name
     if "veeva_app_name" in fields_set:
@@ -531,9 +606,10 @@ async def _start_schedule_execution(
     if review_start_dt >= review_end_dt:
         review_start_dt = review_end_dt - timedelta(days=_review_window_days(schedule))
 
+    selected_types = _schedule_selected_types(schedule)
     candidate_key = build_audit_review_candidate_key(
         schedule.asset_id,
-        schedule.audit_trail_type,
+        "|".join(selected_types),
         review_start_dt,
         review_end_dt,
     )
@@ -599,6 +675,8 @@ async def _start_schedule_execution(
             schedule_id=schedule.schedule_id,
             asset_id=schedule.asset_id,
             audit_trail_type=schedule.audit_trail_type,
+            review_scope=schedule.review_scope,
+            selected_audit_trail_types=selected_types,
             vault_dns=schedule.vault_dns,
             veeva_instance_name=schedule.veeva_instance_name,
             veeva_app_name=schedule.veeva_app_name,
@@ -660,6 +738,8 @@ async def _finish_schedule_run(
             "status": status_value,
             "review_start_dt": _iso_utc(execution.review_start_dt),
             "review_end_dt": _iso_utc(execution.review_end_dt),
+            "review_scope": execution.review_scope,
+            "selected_audit_trail_types": execution.selected_audit_trail_types,
             "business_timezone": execution.timezone_name,
             "business_start_hour": execution.business_start_hour,
             "business_end_hour": execution.business_end_hour,
@@ -698,16 +778,66 @@ async def _finish_schedule_run(
     return run
 
 
-async def _latest_draft_report_for_job(
+def _scheduler_actor(execution: ScheduleExecution) -> str:
+    actor = str(execution.requested_by or "").strip()
+    return actor or DEFAULT_SCHEDULER_ACTOR
+
+
+def _report_generate_response_from_list_item(
+    report: AuditReviewReportListItem,
+    *,
+    fallback: AuditReviewReportGenerateResponse,
+) -> AuditReviewReportGenerateResponse:
+    return AuditReviewReportGenerateResponse(
+        report_id=report.report_id,
+        job_id=report.job_id,
+        asset_id=report.asset_id,
+        status=report.status,
+        overall_score=report.overall_score if report.overall_score is not None else fallback.overall_score,
+        rating=report.rating or fallback.rating,
+        report_summary=report.report_summary,
+        submitted_by=report.submitted_by,
+        submitted_dt=report.submitted_dt,
+        reviewed_by=report.reviewed_by,
+        reviewed_dt=report.reviewed_dt,
+        reviewer_comments=report.reviewer_comments,
+        approval_decision_json=report.approval_decision_json,
+    )
+
+
+async def _generate_and_approve_scheduled_report(
+    db: AsyncSession,
+    job_id: uuid.UUID,
+    execution: ScheduleExecution,
+) -> AuditReviewReportGenerateResponse:
+    generated_report = await generate_audit_review_report(db, job_id)
+    actor = _scheduler_actor(execution)
+    await submit_audit_review_report_for_review(
+        db,
+        generated_report.report_id,
+        AuditReviewReportSubmitReviewRequest(
+            submitted_by=actor,
+            submission_notes="Automatically submitted by the scheduled periodic review workflow.",
+        ),
+    )
+    approved_report = await approve_audit_review_report(
+        db,
+        generated_report.report_id,
+        AuditReviewReportReviewDecisionRequest(
+            reviewed_by=actor,
+            reviewer_comments="Automatically approved by the scheduled periodic review workflow.",
+        ),
+    )
+    return _report_generate_response_from_list_item(approved_report, fallback=generated_report)
+
+
+async def _latest_report_for_job(
     db: AsyncSession,
     job_id: uuid.UUID,
 ) -> AuditReviewReportGenerateResponse | None:
     result = await db.execute(
         select(AuditReviewReport)
-        .where(
-            AuditReviewReport.job_id == job_id,
-            AuditReviewReport.report_status == AUDIT_REVIEW_REPORT_STATUS_DRAFT,
-        )
+        .where(AuditReviewReport.job_id == job_id)
         .order_by(AuditReviewReport.created_dt.desc(), AuditReviewReport.report_id.desc())
         .limit(1)
     )
@@ -748,7 +878,7 @@ async def _response_for_run(
         except AuditReviewServiceError:
             job_detail = None
     if report is None and run.job_id is not None:
-        report = await _latest_draft_report_for_job(db, run.job_id)
+        report = await _latest_report_for_job(db, run.job_id)
     return AuditReviewScheduleRunNowResponse(
         schedule=_build_schedule_response(schedule),
         run=_build_run_response(run),
@@ -781,6 +911,8 @@ async def run_audit_review_schedule_now(
             review_start_dt=execution.review_start_dt,
             review_end_dt=execution.review_end_dt,
             audit_trail_type=execution.audit_trail_type,
+            review_scope=execution.review_scope,
+            selected_audit_trail_types=execution.selected_audit_trail_types,
             veeva_instance_name=execution.veeva_instance_name,
             veeva_app_name=execution.veeva_app_name,
             vault_dns=execution.vault_dns,
@@ -819,12 +951,12 @@ async def run_audit_review_schedule_now(
             "total_findings": analyzed.total_findings,
             "finding_counts_by_severity": analyzed.finding_counts_by_severity,
         }
-        report = await generate_audit_review_report(db, job_id)
+        report = await _generate_and_approve_scheduled_report(db, job_id, execution)
         run = await _finish_schedule_run(
             db,
             execution,
             status_value=AUDIT_REVIEW_SCHEDULE_RUN_STATUS_COMPLETED,
-            message="Scheduled audit review completed with draft report generated.",
+            message="Scheduled audit review completed with approved report generated.",
             job_id=job_id,
             report=report,
             extract_summary=extract_summary,
@@ -896,6 +1028,36 @@ async def run_due_audit_review_schedules(db: AsyncSession) -> AuditReviewSchedul
     )
 
 
+async def process_due_audit_review_schedules_background(
+    *,
+    poll_interval_seconds: int = 60,
+    initial_delay_seconds: int = 10,
+) -> None:
+    interval = poll_interval_seconds if poll_interval_seconds > 0 else 60
+    initial_delay = max(0, initial_delay_seconds)
+    if initial_delay:
+        await asyncio.sleep(initial_delay)
+
+    while True:
+        try:
+            async with SessionLocal() as db:
+                result = await run_due_audit_review_schedules(db)
+            if result.processed_count:
+                logger.info(
+                    "audit_review_scheduler_due_run processed=%s completed=%s failed=%s skipped=%s",
+                    result.processed_count,
+                    result.completed_count,
+                    result.failed_count,
+                    result.skipped_count,
+                )
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            logger.exception("audit_review_scheduler_due_run_failed")
+
+        await asyncio.sleep(interval)
+
+
 async def run_audit_review_schedule_due(
     db: AsyncSession,
     schedule_id: uuid.UUID,
@@ -928,6 +1090,8 @@ async def run_audit_review_schedule_execution(
             review_start_dt=execution.review_start_dt,
             review_end_dt=execution.review_end_dt,
             audit_trail_type=execution.audit_trail_type,
+            review_scope=execution.review_scope,
+            selected_audit_trail_types=execution.selected_audit_trail_types,
             veeva_instance_name=execution.veeva_instance_name,
             veeva_app_name=execution.veeva_app_name,
             vault_dns=execution.vault_dns,
@@ -966,12 +1130,12 @@ async def run_audit_review_schedule_execution(
             "total_findings": analyzed.total_findings,
             "finding_counts_by_severity": analyzed.finding_counts_by_severity,
         }
-        report = await generate_audit_review_report(db, job_id)
+        report = await _generate_and_approve_scheduled_report(db, job_id, execution)
         run = await _finish_schedule_run(
             db,
             execution,
             status_value=AUDIT_REVIEW_SCHEDULE_RUN_STATUS_COMPLETED,
-            message="Scheduled audit review completed with draft report generated.",
+            message="Scheduled audit review completed with approved report generated.",
             job_id=job_id,
             report=report,
             extract_summary=extract_summary,

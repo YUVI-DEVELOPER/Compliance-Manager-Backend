@@ -63,6 +63,9 @@ class Settings:
         "postgresql+asyncpg://postgres:root@localhost:5432/ValidateNow",
     )
     RUN_MIGRATIONS_ON_STARTUP: bool = os.getenv("RUN_MIGRATIONS_ON_STARTUP", "true").lower() == "true"
+    AUDIT_REVIEW_SCHEDULER_ENABLED: bool = _env_bool("AUDIT_REVIEW_SCHEDULER_ENABLED", "true")
+    AUDIT_REVIEW_SCHEDULER_INTERVAL_SECONDS: int = _env_int("AUDIT_REVIEW_SCHEDULER_INTERVAL_SECONDS", 60)
+    AUDIT_REVIEW_SCHEDULER_INITIAL_DELAY_SECONDS: int = _env_int("AUDIT_REVIEW_SCHEDULER_INITIAL_DELAY_SECONDS", 10)
     LLM_ENABLED: bool = os.getenv("LLM_ENABLED", "false").lower() == "true"
     LLM_PROVIDER: str = os.getenv("LLM_PROVIDER", os.getenv("AI_PROVIDER",   "openai-compatible"))
     LLM_BASE_URL: str = os.getenv("LLM_BASE_URL", os.getenv("AI_BASE_URL", "https://api.openai.com/v1"))

@@ -8,6 +8,11 @@ from typing import Any, Iterable
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from app.models.audit_trail_record import AuditTrailRecord
+from app.services.audit_review_metadata import (
+    CHECKPOINT_APPLICABILITY_MATRIX,
+    CHECKPOINT_METADATA,
+    FULL_GXP_AUDIT_TRAIL_TYPES,
+)
 
 
 CHECK_MISSING_TIMESTAMP = "MISSING_TIMESTAMP"
@@ -20,6 +25,13 @@ CHECK_PERMISSION_ACCESS_CHANGE = "PERMISSION_ACCESS_CHANGE"
 CHECK_CONFIGURATION_SYSTEM_CHANGE = "CONFIGURATION_SYSTEM_CHANGE"
 CHECK_DATA_EXPORT_LOGGING = "DATA_EXPORT_LOGGING"
 CHECK_AUDIT_TRAIL_COMPLETENESS = "AUDIT_TRAIL_COMPLETENESS"
+
+CHECK_STATUS_ACTIVE = "ACTIVE"
+CHECK_STATUS_PARTIAL = "PARTIAL"
+CHECK_STATUS_NOT_APPLICABLE = "NOT_APPLICABLE"
+CHECK_STATUS_NO_DATA = "NO_DATA"
+CHECK_STATUS_PASS = "PASS"
+CHECK_STATUS_FAIL = "FAIL"
 
 CHECK_NAMES = {
     CHECK_MISSING_TIMESTAMP: "Timestamp Integrity",
@@ -99,6 +111,8 @@ class AuditAnalysisConfig:
     business_start_hour: int = 9
     business_end_hour: int = 18
     audit_trail_type: str | None = None
+    review_scope: str | None = None
+    selected_audit_trail_types: tuple[str, ...] = ()
 
     def zone_info(self) -> tzinfo:
         try:
@@ -123,6 +137,9 @@ class AuditCheckDefinition:
 class AuditFindingCandidate:
     check_code: str
     check_name: str
+    audit_trail_type: str | None
+    parameter_code: str | None
+    checkpoint_code: str | None
     severity: str
     score_impact: int
     finding_title: str
@@ -137,6 +154,29 @@ class AuditCheckResult:
     definition: AuditCheckDefinition
     findings: list[AuditFindingCandidate]
     applicable_record_count: int
+    evaluated_record_count: int
+    skipped_record_count: int
+    applicability: str
+    check_status: str
+    applicable_audit_trail_types: list[str]
+    selected_audit_trail_types: list[str]
+    no_data_count: int = 0
+
+    def to_applicability_dict(self) -> dict[str, Any]:
+        metadata = CHECKPOINT_METADATA.get(self.definition.check_code, {})
+        return {
+            "check_code": self.definition.check_code,
+            "check_name": self.definition.check_name,
+            "checkpoint_code": metadata.get("checkpoint_code"),
+            "parameter_code": metadata.get("parameter_code"),
+            "applicability": self.applicability,
+            "check_status": self.check_status,
+            "applicable_audit_trail_types": self.applicable_audit_trail_types,
+            "selected_audit_trail_types": self.selected_audit_trail_types,
+            "evaluated_record_count": self.evaluated_record_count,
+            "skipped_record_count": self.skipped_record_count,
+            "no_data_count": self.no_data_count,
+        }
 
 
 CHECK_DEFINITIONS = (
@@ -309,14 +349,40 @@ def _is_critical_delete_context(record: AuditTrailRecord) -> bool:
     return _record_contains_any(record, ("action_type", "object_type"), CRITICAL_DELETE_CONTEXT_TERMS)
 
 
-def _is_off_hours(record: AuditTrailRecord, config: AuditAnalysisConfig) -> bool:
+def resolve_business_hours(record: AuditTrailRecord | None, config: AuditAnalysisConfig | None) -> tuple[str, int, int]:
+    # Future site/asset-specific calendar logic can branch from the record context here.
+    if config is None:
+        return "Asia/Kolkata", 9, 18
+    return (
+        config.business_timezone or "Asia/Kolkata",
+        config.business_start_hour if config.business_start_hour is not None else 9,
+        config.business_end_hour if config.business_end_hour is not None else 18,
+    )
+
+
+def _zone_info_for_name(timezone_name: str) -> tzinfo:
+    try:
+        return ZoneInfo(timezone_name)
+    except ZoneInfoNotFoundError:
+        fallback = FIXED_TIMEZONE_FALLBACKS.get(timezone_name)
+        if fallback is not None:
+            return fallback
+        return ZoneInfo("UTC")
+
+
+def _is_within_business_hours(record: AuditTrailRecord, config: AuditAnalysisConfig | None) -> bool:
     if record.event_timestamp is None:
-        return False
+        return True
     timestamp = record.event_timestamp
     if timestamp.tzinfo is None or timestamp.tzinfo.utcoffset(timestamp) is None:
         timestamp = timestamp.replace(tzinfo=UTC)
-    local_timestamp = timestamp.astimezone(config.zone_info())
-    return not (config.business_start_hour <= local_timestamp.hour < config.business_end_hour)
+    timezone_name, start_hour, end_hour = resolve_business_hours(record, config)
+    local_timestamp = timestamp.astimezone(_zone_info_for_name(timezone_name))
+    return start_hour <= local_timestamp.hour < end_hour
+
+
+def _is_off_hours(record: AuditTrailRecord, config: AuditAnalysisConfig) -> bool:
+    return not _is_within_business_hours(record, config)
 
 
 def _local_timestamp_text(record: AuditTrailRecord, config: AuditAnalysisConfig) -> str:
@@ -325,7 +391,8 @@ def _local_timestamp_text(record: AuditTrailRecord, config: AuditAnalysisConfig)
     timestamp = record.event_timestamp
     if timestamp.tzinfo is None or timestamp.tzinfo.utcoffset(timestamp) is None:
         timestamp = timestamp.replace(tzinfo=UTC)
-    return timestamp.astimezone(config.zone_info()).isoformat()
+    timezone_name, _, _ = resolve_business_hours(record, config)
+    return timestamp.astimezone(_zone_info_for_name(timezone_name)).isoformat()
 
 
 def _is_creation_event(record: AuditTrailRecord) -> bool:
@@ -344,7 +411,7 @@ def _is_modification_event(record: AuditTrailRecord, config: AuditAnalysisConfig
 
 
 def _is_configuration_system_change(record: AuditTrailRecord) -> bool:
-    return _record_contains_term(
+    return bool(getattr(record, "is_configuration_change", False)) or _record_contains_term(
         record,
         ("action_type", "object_type", "object_name", "field_name"),
         CONFIGURATION_SYSTEM_TERMS,
@@ -359,7 +426,7 @@ def _configuration_severity(record: AuditTrailRecord) -> str:
 
 
 def _is_export_event(record: AuditTrailRecord) -> bool:
-    return _record_contains_term(
+    return bool(getattr(record, "is_export_action", False)) or _record_contains_term(
         record,
         ("action_type", "object_type", "object_name"),
         EXPORT_TERMS,
@@ -378,6 +445,7 @@ def build_safe_evidence(record: AuditTrailRecord) -> dict[str, object | None]:
     return {
         "record_id": str(record.record_id),
         "source_record_key": record.source_record_key,
+        "audit_trail_type": record.audit_trail_type,
         "event_timestamp": _iso_datetime(record.event_timestamp),
         "user_id": record.user_id,
         "user_name": record.user_name,
@@ -401,9 +469,13 @@ def _finding(
     title: str,
     summary: str,
 ) -> AuditFindingCandidate:
+    metadata = CHECKPOINT_METADATA.get(definition.check_code, {})
     return AuditFindingCandidate(
         check_code=definition.check_code,
         check_name=definition.check_name,
+        audit_trail_type=record.audit_trail_type,
+        parameter_code=metadata.get("parameter_code"),
+        checkpoint_code=metadata.get("checkpoint_code"),
         severity=severity,
         score_impact=definition.penalty_per_finding,
         finding_title=title,
@@ -422,9 +494,17 @@ def _aggregate_finding(
     evidence_json: dict[str, object | None],
     source_record_count: int,
 ) -> AuditFindingCandidate:
+    metadata = CHECKPOINT_METADATA.get(definition.check_code, {})
+    audit_trail_type = None
+    evidence_type = evidence_json.get("audit_trail_type")
+    if isinstance(evidence_type, str):
+        audit_trail_type = evidence_type
     return AuditFindingCandidate(
         check_code=definition.check_code,
         check_name=definition.check_name,
+        audit_trail_type=audit_trail_type,
+        parameter_code=metadata.get("parameter_code"),
+        checkpoint_code=metadata.get("checkpoint_code"),
         severity=severity,
         score_impact=definition.penalty_per_finding,
         finding_title=title,
@@ -716,6 +796,7 @@ def _audit_trail_completeness_findings(
     )
     evidence = {
         "total_records": total_records,
+        "audit_trail_type": "MULTI" if len({record.audit_trail_type for record in records}) > 1 else (records[0].audit_trail_type if records else None),
         "missing_source_record_key_count": missing_source_record_key_count,
         "missing_timestamp_count": missing_timestamp_count,
         "duplicate_source_record_key_count": duplicate_source_record_key_count,
@@ -763,66 +844,166 @@ def _audit_trail_completeness_findings(
     ]
 
 
+def _selected_types_for_run(records: list[AuditTrailRecord], config: AuditAnalysisConfig) -> list[str]:
+    selected = [item for item in config.selected_audit_trail_types if item]
+    if selected:
+        return list(dict.fromkeys(selected))
+    if config.audit_trail_type:
+        return [config.audit_trail_type]
+    record_types = [record.audit_trail_type for record in records if record.audit_trail_type]
+    return list(dict.fromkeys(record_types)) or list(FULL_GXP_AUDIT_TRAIL_TYPES)
+
+
+def _record_type(record: AuditTrailRecord) -> str:
+    return record.audit_trail_type or "login_audit_trail"
+
+
+def _applicable_types_for_check(check_code: str, selected_types: list[str]) -> list[str]:
+    supported = CHECKPOINT_APPLICABILITY_MATRIX.get(check_code, [])
+    return [audit_trail_type for audit_trail_type in selected_types if audit_trail_type in supported]
+
+
+def _status_for_check(
+    *,
+    findings: list[AuditFindingCandidate],
+    evaluated_count: int,
+    no_data_count: int,
+) -> str:
+    if evaluated_count == 0:
+        return CHECK_STATUS_NO_DATA
+    if not findings:
+        return CHECK_STATUS_PASS
+
+    impacted_records = sum(max(finding.source_record_count, 1) for finding in findings)
+    if no_data_count > 0 or impacted_records < evaluated_count:
+        return CHECK_STATUS_PARTIAL
+    return CHECK_STATUS_FAIL
+
+
+def _applicability_for_check(status: str) -> str:
+    if status in {CHECK_STATUS_NOT_APPLICABLE, CHECK_STATUS_NO_DATA, CHECK_STATUS_PARTIAL}:
+        return status
+    return CHECK_STATUS_ACTIVE
+
+
 def run_deterministic_audit_checks(
     records: list[AuditTrailRecord],
     config: AuditAnalysisConfig,
 ) -> list[AuditCheckResult]:
-    creation_events = [record for record in records if _is_creation_event(record)]
-    modification_events = [record for record in records if _is_modification_event(record, config)]
-    configuration_events = [record for record in records if _is_configuration_system_change(record)]
-    export_events = [record for record in records if _is_export_event(record)]
+    selected_types = _selected_types_for_run(records, config)
+    total_record_count = len(records)
+    results: list[AuditCheckResult] = []
 
-    result_by_code = {
-        CHECK_MISSING_TIMESTAMP: (
-            _missing_timestamp_findings(records, DEFINITION_BY_CODE[CHECK_MISSING_TIMESTAMP]),
-            len(records),
-        ),
-        CHECK_MISSING_USER_ID: (
-            _missing_user_id_findings(records, DEFINITION_BY_CODE[CHECK_MISSING_USER_ID]),
-            len(records),
-        ),
-        CHECK_RECORD_ADDITION_TRACEABILITY: (
-            _record_addition_traceability_findings(records, DEFINITION_BY_CODE[CHECK_RECORD_ADDITION_TRACEABILITY]),
-            len(creation_events),
-        ),
-        CHECK_MODIFICATION_CAPTURE_OLD_NEW_VALUES: (
-            _modification_capture_findings(
-                records,
-                DEFINITION_BY_CODE[CHECK_MODIFICATION_CAPTURE_OLD_NEW_VALUES],
-                config,
+    for definition in CHECK_DEFINITIONS:
+        applicable_types = _applicable_types_for_check(definition.check_code, selected_types)
+        if not applicable_types:
+            results.append(
+                AuditCheckResult(
+                    definition=definition,
+                    findings=[],
+                    applicable_record_count=0,
+                    evaluated_record_count=0,
+                    skipped_record_count=total_record_count,
+                    applicability=CHECK_STATUS_NOT_APPLICABLE,
+                    check_status=CHECK_STATUS_NOT_APPLICABLE,
+                    applicable_audit_trail_types=[],
+                    selected_audit_trail_types=selected_types,
+                    no_data_count=0,
+                )
+            )
+            continue
+
+        applicable_records = [record for record in records if _record_type(record) in applicable_types]
+        skipped_record_count = total_record_count - len(applicable_records)
+        types_with_records = {_record_type(record) for record in applicable_records}
+        no_data_count = len([audit_type for audit_type in applicable_types if audit_type not in types_with_records])
+
+        if not applicable_records:
+            results.append(
+                AuditCheckResult(
+                    definition=definition,
+                    findings=[],
+                    applicable_record_count=0,
+                    evaluated_record_count=0,
+                    skipped_record_count=skipped_record_count,
+                    applicability=CHECK_STATUS_NO_DATA,
+                    check_status=CHECK_STATUS_NO_DATA,
+                    applicable_audit_trail_types=applicable_types,
+                    selected_audit_trail_types=selected_types,
+                    no_data_count=no_data_count or len(applicable_types),
+                )
+            )
+            continue
+
+        creation_events = [record for record in applicable_records if _is_creation_event(record)]
+        modification_events = [record for record in applicable_records if _is_modification_event(record, config)]
+        configuration_events = [record for record in applicable_records if _is_configuration_system_change(record)]
+        export_events = [record for record in applicable_records if _is_export_event(record)]
+
+        result_by_code = {
+            CHECK_MISSING_TIMESTAMP: (
+                _missing_timestamp_findings(applicable_records, definition),
+                len(applicable_records),
             ),
-            len(modification_events),
-        ),
-        CHECK_DELETE_ACTION: (
-            _delete_action_findings(records, DEFINITION_BY_CODE[CHECK_DELETE_ACTION]),
-            len(records),
-        ),
-        CHECK_OFF_HOURS_ACTIVITY: (
-            _off_hours_findings(records, DEFINITION_BY_CODE[CHECK_OFF_HOURS_ACTIVITY], config),
-            len([record for record in records if record.event_timestamp is not None]),
-        ),
-        CHECK_PERMISSION_ACCESS_CHANGE: (
-            _permission_access_findings(records, DEFINITION_BY_CODE[CHECK_PERMISSION_ACCESS_CHANGE]),
-            len(records),
-        ),
-        CHECK_CONFIGURATION_SYSTEM_CHANGE: (
-            _configuration_system_change_findings(records, DEFINITION_BY_CODE[CHECK_CONFIGURATION_SYSTEM_CHANGE]),
-            len(configuration_events),
-        ),
-        CHECK_DATA_EXPORT_LOGGING: (
-            _data_export_logging_findings(records, DEFINITION_BY_CODE[CHECK_DATA_EXPORT_LOGGING], config),
-            len(export_events),
-        ),
-        CHECK_AUDIT_TRAIL_COMPLETENESS: (
-            _audit_trail_completeness_findings(records, DEFINITION_BY_CODE[CHECK_AUDIT_TRAIL_COMPLETENESS]),
-            1,
-        ),
-    }
-    return [
-        AuditCheckResult(
-            definition=definition,
-            findings=result_by_code[definition.check_code][0],
-            applicable_record_count=result_by_code[definition.check_code][1],
+            CHECK_MISSING_USER_ID: (
+                _missing_user_id_findings(applicable_records, definition),
+                len(applicable_records),
+            ),
+            CHECK_RECORD_ADDITION_TRACEABILITY: (
+                _record_addition_traceability_findings(applicable_records, definition),
+                len(creation_events),
+            ),
+            CHECK_MODIFICATION_CAPTURE_OLD_NEW_VALUES: (
+                _modification_capture_findings(applicable_records, definition, config),
+                len(modification_events),
+            ),
+            CHECK_DELETE_ACTION: (
+                _delete_action_findings(applicable_records, definition),
+                len(applicable_records),
+            ),
+            CHECK_OFF_HOURS_ACTIVITY: (
+                _off_hours_findings(applicable_records, definition, config),
+                len([record for record in applicable_records if record.event_timestamp is not None]),
+            ),
+            CHECK_PERMISSION_ACCESS_CHANGE: (
+                _permission_access_findings(applicable_records, definition),
+                len(applicable_records),
+            ),
+            CHECK_CONFIGURATION_SYSTEM_CHANGE: (
+                _configuration_system_change_findings(applicable_records, definition),
+                len(configuration_events),
+            ),
+            CHECK_DATA_EXPORT_LOGGING: (
+                _data_export_logging_findings(applicable_records, definition, config),
+                len(export_events),
+            ),
+            CHECK_AUDIT_TRAIL_COMPLETENESS: (
+                _audit_trail_completeness_findings(applicable_records, definition),
+                len(applicable_records),
+            ),
+        }
+        findings, applicable_record_count = result_by_code[definition.check_code]
+        check_status = _status_for_check(
+            findings=findings,
+            evaluated_count=applicable_record_count,
+            no_data_count=no_data_count,
         )
-        for definition in CHECK_DEFINITIONS
-    ]
+        if no_data_count and check_status == CHECK_STATUS_PASS:
+            check_status = CHECK_STATUS_PARTIAL
+
+        results.append(
+            AuditCheckResult(
+                definition=definition,
+                findings=findings,
+                applicable_record_count=applicable_record_count,
+                evaluated_record_count=applicable_record_count,
+                skipped_record_count=skipped_record_count,
+                applicability=_applicability_for_check(check_status),
+                check_status=check_status,
+                applicable_audit_trail_types=applicable_types,
+                selected_audit_trail_types=selected_types,
+                no_data_count=no_data_count,
+            )
+        )
+
+    return results

@@ -4,15 +4,17 @@
 
 Step 9 adds durable scheduling for Veeva Audit Trail Periodic Review candidates. A schedule belongs to an asset and stores the Veeva candidate metadata, frequency, review window, timezone, business hours, next run timestamp, last run timestamp, and last generated job.
 
-The scheduler automates only the draft workflow:
+The scheduler automates the full report workflow:
 
 1. Create audit review job.
 2. Extract Veeva audit trail records through the existing MCP client.
 3. Run deterministic audit review checks.
 4. Generate a draft audit review report.
-5. Persist a scheduler run log.
+5. Submit the generated report for review.
+6. Approve the generated report with scheduler approval metadata.
+7. Persist a scheduler run log.
 
-It does not approve reports, submit QA decisions, dispatch notifications, or perform remediation.
+It does not dispatch notifications or perform remediation.
 
 ## Tables
 
@@ -62,23 +64,31 @@ Timezone-aware datetimes are used. The default scheduler timezone is `Asia/Kolka
 - STARTED runs older than six hours are marked FAILED as stale before retry.
 - The scheduler checks for an existing job with the same asset, audit trail type, and review period before creating a new job.
 
-## Human Approval
+## Automatic Approval
 
-The scheduled workflow generates only DRAFT reports. QA/Compliance must still submit, approve, or reject reports through the existing manual review endpoints.
+The scheduled workflow submits and approves the generated report automatically through the same report transition services used by the manual endpoints. The approval history records the scheduler actor, submission notes, reviewer comments, and timestamps.
 
 ## Production Deployment
 
-This step intentionally does not add an in-memory scheduler loop. Production should use a durable external trigger such as Kubernetes CronJob, system cron, CI scheduler, or a worker process to call:
+The API starts an in-process scheduler loop by default. While the FastAPI backend is running, it periodically calls the same due-run service used by:
 
 ```text
 POST /audit-review-scheduler/run-due
 ```
 
+Scheduler loop settings:
+
+```text
+AUDIT_REVIEW_SCHEDULER_ENABLED=true
+AUDIT_REVIEW_SCHEDULER_INTERVAL_SECONDS=60
+AUDIT_REVIEW_SCHEDULER_INITIAL_DELAY_SECONDS=10
+```
+
 Recommended production assumptions:
 
-- Run the endpoint every 5 to 15 minutes.
+- Keep exactly one API worker or scheduler caller active when possible. Database guards reduce duplicate active runs, but one scheduler owner is clearer operationally.
+- Increase `AUDIT_REVIEW_SCHEDULER_INTERVAL_SECONDS` if production should poll less often.
 - Protect the endpoint with the deployment's admin authentication layer.
-- Ensure only one production scheduler caller is active, even though the database guards duplicate runs.
 - Monitor FAILED schedule runs and backend logs.
 
 ## Known Limitations
@@ -97,8 +107,8 @@ Recommended production assumptions:
 4. Create a schedule with `POST /asset/{asset_id}/audit-review-schedules`.
 5. Confirm the schedule appears in `GET /asset/{asset_id}/audit-review-schedules`.
 6. Trigger `POST /audit-review-schedules/{schedule_id}/run-now`.
-7. Verify a job was created, extracted, analyzed, and has a DRAFT report.
-8. Verify no report is APPROVED automatically.
+7. Verify a job was created, extracted, analyzed, and has an APPROVED report.
+8. Verify the scheduled report is APPROVED automatically.
 9. Set `next_run_dt` to a past timestamp and call `POST /audit-review-scheduler/run-due`.
 10. Confirm `GET /audit-review-schedules/{schedule_id}/runs` shows run history.
 11. Confirm manual audit review job creation, extraction, analysis, report generation, and QA approval still work.

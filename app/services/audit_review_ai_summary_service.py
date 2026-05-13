@@ -268,7 +268,7 @@ def _score_summary_from_scores(scores: list[AuditReviewScore]) -> list[dict[str,
             "status": score.score_status,
         }
         for score in scores
-        if score.check_code != OVERALL_CHECK_CODE
+        if score.score_scope == "CHECKPOINT"
     ]
 
 
@@ -276,7 +276,10 @@ def _overall_from_report(report: AuditReviewReport, scores: list[AuditReviewScor
     summary = report.report_summary_json or {}
     report_json = report.report_payload_json or {}
     execution = report_json.get("execution_summary") if isinstance(report_json.get("execution_summary"), dict) else {}
-    overall_row = next((score for score in scores if score.check_code == OVERALL_CHECK_CODE), None)
+    overall_row = next(
+        (score for score in scores if score.check_code == OVERALL_CHECK_CODE and score.score_scope == "OVERALL"),
+        None,
+    )
     overall_score = (
         _safe_int(summary.get("overall_score"), None)
         if summary.get("overall_score") is not None

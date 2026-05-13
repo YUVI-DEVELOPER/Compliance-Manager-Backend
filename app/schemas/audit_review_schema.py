@@ -9,6 +9,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator, model_valida
 AUDIT_REVIEW_STATUS_CREATED = "CREATED"
 AUDIT_REVIEW_STATUS_EXTRACTING = "EXTRACTING"
 AUDIT_REVIEW_STATUS_EXTRACTED = "EXTRACTED"
+AUDIT_REVIEW_STATUS_PARTIAL_EXTRACTION = "PARTIAL_EXTRACTION"
 AUDIT_REVIEW_STATUS_ANALYZING = "ANALYZING"
 AUDIT_REVIEW_STATUS_ANALYZED = "ANALYZED"
 AUDIT_REVIEW_STATUS_REPORT_GENERATING = "REPORT_GENERATING"
@@ -21,6 +22,7 @@ AUDIT_REVIEW_REPORT_STATUS_APPROVED = "APPROVED"
 AUDIT_REVIEW_REPORT_STATUS_REJECTED = "REJECTED"
 AUDIT_REVIEW_REPORT_STATUS_SUPERSEDED = "SUPERSEDED"
 DEFAULT_AUDIT_TRAIL_TYPE = "login_audit_trail"
+DEFAULT_REVIEW_SCOPE = "LOGIN_ONLY"
 AUDIT_REVIEW_SCHEDULE_FREQUENCIES = {"DAILY", "WEEKLY", "MONTHLY", "QUARTERLY"}
 AUDIT_REVIEW_SCHEDULE_RUN_STATUS_STARTED = "STARTED"
 AUDIT_REVIEW_SCHEDULE_RUN_STATUS_COMPLETED = "COMPLETED"
@@ -93,6 +95,8 @@ class AuditReviewJobCreateRequest(BaseModel):
     review_start_dt: datetime
     review_end_dt: datetime
     audit_trail_type: str = Field(default=DEFAULT_AUDIT_TRAIL_TYPE, min_length=1, max_length=100)
+    review_scope: str | None = Field(default=None, max_length=50)
+    selected_audit_trail_types: list[str] | None = Field(default=None, max_length=5)
     veeva_instance_name: str | None = Field(default=None, max_length=150)
     veeva_app_name: str | None = Field(default=None, max_length=150)
     vault_dns: str | None = Field(default=None, max_length=255)
@@ -113,6 +117,26 @@ class AuditReviewJobCreateRequest(BaseModel):
             raise ValueError("audit_trail_type must not be empty")
         return cleaned
 
+    @field_validator("review_scope")
+    @classmethod
+    def normalize_review_scope(cls, value: str | None) -> str | None:
+        cleaned = _strip_optional(value)
+        return cleaned.upper() if cleaned else None
+
+    @field_validator("selected_audit_trail_types")
+    @classmethod
+    def normalize_selected_audit_trail_types(cls, value: list[str] | None) -> list[str] | None:
+        if value is None:
+            return None
+        normalized: list[str] = []
+        for item in value:
+            cleaned = item.strip().lower()
+            if not cleaned:
+                continue
+            if cleaned not in normalized:
+                normalized.append(cleaned)
+        return normalized or None
+
     @field_validator("veeva_instance_name", "veeva_app_name", "vault_dns", "requested_by")
     @classmethod
     def normalize_optional_strings(cls, value: str | None) -> str | None:
@@ -129,6 +153,8 @@ class AuditReviewJobCreateResponse(BaseModel):
     job_id: uuid.UUID
     asset_id: uuid.UUID
     status: str
+    review_scope: str = DEFAULT_REVIEW_SCOPE
+    selected_audit_trail_types: list[str] = Field(default_factory=lambda: [DEFAULT_AUDIT_TRAIL_TYPE])
 
 
 class AuditReviewJobListItem(BaseModel):
@@ -137,6 +163,8 @@ class AuditReviewJobListItem(BaseModel):
     review_start_dt: datetime
     review_end_dt: datetime
     audit_trail_type: str
+    review_scope: str = DEFAULT_REVIEW_SCOPE
+    selected_audit_trail_types: list[str] = Field(default_factory=lambda: [DEFAULT_AUDIT_TRAIL_TYPE])
     status: str
     record_count: int
     created_dt: datetime
@@ -153,6 +181,9 @@ class AuditReviewJobDetailResponse(BaseModel):
     veeva_instance_name: str | None = None
     veeva_app_name: str | None = None
     audit_trail_type: str
+    review_scope: str = DEFAULT_REVIEW_SCOPE
+    selected_audit_trail_types: list[str] = Field(default_factory=lambda: [DEFAULT_AUDIT_TRAIL_TYPE])
+    score_label: str | None = None
     review_start_dt: datetime
     review_end_dt: datetime
     period_basis: str
@@ -181,6 +212,10 @@ class AuditReviewJobDetailResponse(BaseModel):
     latest_report_submitted_dt: datetime | None = None
     latest_report_reviewed_by: str | None = None
     latest_report_reviewed_dt: datetime | None = None
+    coverage_by_audit_type: dict[str, Any] = Field(default_factory=dict)
+    audit_type_scores: list[dict[str, Any]] = Field(default_factory=list)
+    checkpoint_scores: list[dict[str, Any]] = Field(default_factory=list)
+    checklist_applicability: list[dict[str, Any]] = Field(default_factory=list)
 
 
 class AuditReviewExtractResponse(BaseModel):
@@ -189,6 +224,7 @@ class AuditReviewExtractResponse(BaseModel):
     status: str
     record_count: int
     extraction_summary_json: dict[str, Any]
+    coverage_by_audit_type: dict[str, Any] = Field(default_factory=dict)
 
 
 class AuditReviewAnalyzeRequest(BaseModel):
@@ -214,10 +250,14 @@ class AuditReviewAnalyzeResponse(BaseModel):
     status: str
     overall_score: int
     rating: str
+    score_label: str | None = None
     total_records_analyzed: int
     total_findings: int
     finding_counts_by_severity: dict[str, int]
     score_breakdown: list[dict[str, Any]]
+    audit_type_scores: list[dict[str, Any]] = Field(default_factory=list)
+    checkpoint_scores: list[dict[str, Any]] = Field(default_factory=list)
+    checklist_applicability: list[dict[str, Any]] = Field(default_factory=list)
 
 
 class AuditReviewReportSubmitReviewRequest(BaseModel):
@@ -258,6 +298,9 @@ class AuditReviewFindingResponse(BaseModel):
     primary_record_id: uuid.UUID | None = None
     check_code: str
     check_name: str
+    audit_trail_type: str | None = None
+    parameter_code: str | None = None
+    checkpoint_code: str | None = None
     finding_type: str | None = None
     severity: str | None = None
     status: str
@@ -277,6 +320,13 @@ class AuditReviewScoreResponse(BaseModel):
     asset_id: uuid.UUID
     check_code: str
     check_name: str
+    score_scope: str = "CHECKPOINT"
+    audit_trail_type: str = "ALL"
+    score_label: str | None = None
+    applicability: str | None = None
+    evaluated_record_count: int = 0
+    skipped_record_count: int = 0
+    no_data_count: int = 0
     overall_score: int | None = None
     rating: str | None = None
     score_status: str
@@ -393,27 +443,43 @@ class AuditTrailRecordResponse(BaseModel):
     job_id: uuid.UUID
     asset_id: uuid.UUID
     source_record_key: str | None = None
+    audit_trail_type: str = DEFAULT_AUDIT_TRAIL_TYPE
     event_timestamp: datetime | None = None
     event_timezone: str | None = None
     user_id: str | None = None
     user_name: str | None = None
+    raw_action: str | None = None
     action_type: str | None = None
+    detected_action_category: str | None = None
+    display_action: str | None = None
     object_type: str | None = None
     object_name: str | None = None
     object_id: str | None = None
     field_name: str | None = None
     old_value: str | None = None
     new_value: str | None = None
+    event_status: str | None = None
+    reason: str | None = None
+    change_control_id: str | None = None
+    ip_address: str | None = None
+    session_id: str | None = None
+    auth_method: str | None = None
+    failure_reason: str | None = None
     is_delete_action: bool
     is_permission_change: bool
+    is_export_action: bool = False
+    is_configuration_change: bool = False
     record_quality_status: str
     created_dt: datetime
     raw_payload_json: dict[str, Any] | None = None
+    normalized_extra_json: dict[str, Any] | None = None
 
 
 class AuditReviewScheduleUpsertRequest(BaseModel):
     enabled: bool = True
     audit_trail_type: str = Field(default=DEFAULT_AUDIT_TRAIL_TYPE, min_length=1, max_length=100)
+    review_scope: str | None = Field(default=None, max_length=50)
+    selected_audit_trail_types: list[str] | None = Field(default=None, max_length=5)
     veeva_instance_name: str | None = Field(default=None, max_length=150)
     veeva_app_name: str | None = Field(default=None, max_length=150)
     vault_dns: str | None = Field(default=None, max_length=255)
@@ -432,6 +498,24 @@ class AuditReviewScheduleUpsertRequest(BaseModel):
         if not cleaned:
             raise ValueError("value must not be empty")
         return cleaned
+
+    @field_validator("review_scope")
+    @classmethod
+    def normalize_schedule_review_scope(cls, value: str | None) -> str | None:
+        cleaned = _strip_optional(value)
+        return cleaned.upper() if cleaned else None
+
+    @field_validator("selected_audit_trail_types")
+    @classmethod
+    def normalize_schedule_selected_audit_trail_types(cls, value: list[str] | None) -> list[str] | None:
+        if value is None:
+            return None
+        normalized: list[str] = []
+        for item in value:
+            cleaned = item.strip().lower()
+            if cleaned and cleaned not in normalized:
+                normalized.append(cleaned)
+        return normalized or None
 
     @field_validator("frequency")
     @classmethod
@@ -471,6 +555,8 @@ class AuditReviewScheduleUpsertRequest(BaseModel):
 class AuditReviewSchedulePatchRequest(BaseModel):
     enabled: bool | None = None
     audit_trail_type: str | None = Field(default=None, min_length=1, max_length=100)
+    review_scope: str | None = Field(default=None, max_length=50)
+    selected_audit_trail_types: list[str] | None = Field(default=None, max_length=5)
     veeva_instance_name: str | None = Field(default=None, max_length=150)
     veeva_app_name: str | None = Field(default=None, max_length=150)
     vault_dns: str | None = Field(default=None, max_length=255)
@@ -491,6 +577,24 @@ class AuditReviewSchedulePatchRequest(BaseModel):
         if not cleaned:
             raise ValueError("value must not be empty")
         return cleaned
+
+    @field_validator("review_scope")
+    @classmethod
+    def normalize_patch_review_scope(cls, value: str | None) -> str | None:
+        cleaned = _strip_optional(value)
+        return cleaned.upper() if cleaned else None
+
+    @field_validator("selected_audit_trail_types")
+    @classmethod
+    def normalize_patch_selected_audit_trail_types(cls, value: list[str] | None) -> list[str] | None:
+        if value is None:
+            return None
+        normalized: list[str] = []
+        for item in value:
+            cleaned = item.strip().lower()
+            if cleaned and cleaned not in normalized:
+                normalized.append(cleaned)
+        return normalized or None
 
     @field_validator("frequency")
     @classmethod
@@ -539,6 +643,8 @@ class AuditReviewScheduleResponse(BaseModel):
     veeva_instance_name: str | None = None
     veeva_app_name: str | None = None
     audit_trail_type: str
+    review_scope: str = DEFAULT_REVIEW_SCOPE
+    selected_audit_trail_types: list[str] = Field(default_factory=lambda: [DEFAULT_AUDIT_TRAIL_TYPE])
     frequency: str
     review_window_days: int | None = None
     next_run_dt: datetime

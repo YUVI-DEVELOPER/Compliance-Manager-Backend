@@ -52,6 +52,7 @@ from app.services.audit_review_service import (
     extract_audit_review_job,
     get_audit_review_job,
     get_audit_review_job_findings,
+    get_audit_review_metadata,
     get_audit_review_job_records,
     get_audit_review_job_scores,
     list_audit_review_jobs_for_asset,
@@ -80,6 +81,16 @@ def _service_error_response(exc: AuditReviewServiceError) -> JSONResponse:
             }
         ),
     )
+
+
+@router.get("/api/audit-reviews/metadata", response_model=ApiResponse)
+async def audit_review_metadata() -> dict[str, object]:
+    data = await get_audit_review_metadata()
+    return {
+        "success": True,
+        "message": "Audit review metadata fetched successfully.",
+        "data": data,
+    }
 
 
 @router.post("/asset/{asset_id}/audit-review-jobs", response_model=ApiResponse, status_code=status.HTTP_201_CREATED)
@@ -336,10 +347,11 @@ async def audit_review_job_generate_report(
 async def audit_review_job_records(
     job_id: uuid.UUID,
     include_raw: bool = Query(default=False),
+    audit_trail_type: str | None = Query(default=None),
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, object] | JSONResponse:
     try:
-        data = await get_audit_review_job_records(db, job_id, include_raw=include_raw)
+        data = await get_audit_review_job_records(db, job_id, include_raw=include_raw, audit_trail_type=audit_trail_type)
     except AuditReviewServiceError as exc:
         return _service_error_response(exc)
 
@@ -355,6 +367,7 @@ async def audit_review_job_findings(
     job_id: uuid.UUID,
     severity: str | None = Query(default=None),
     check_code: str | None = Query(default=None),
+    audit_trail_type: str | None = Query(default=None),
     limit: int = Query(default=100, ge=1, le=500),
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, object] | JSONResponse:
@@ -364,6 +377,7 @@ async def audit_review_job_findings(
             job_id,
             severity=severity,
             check_code=check_code,
+            audit_trail_type=audit_trail_type,
             limit=limit,
         )
     except AuditReviewServiceError as exc:
