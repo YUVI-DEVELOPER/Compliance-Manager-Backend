@@ -38,6 +38,14 @@ from app.models.supplier_qualification_document_action import SupplierQualificat
 from app.models.supplier_response_document import SupplierResponseDocument
 from app.models.validated_document_link import ValidatedDocumentLink
 from app.models.app_user import AppUser
+from app.models.login_audit_log import LoginAuditLog
+from app.models.permission import Permission
+from app.models.permission_group import PermissionGroup
+from app.models.permission_group_item import PermissionGroupItem
+from app.models.role import Role
+from app.models.role_permission import RolePermission
+from app.models.role_permission_group import RolePermissionGroup
+from app.models.user_role import UserRole
 __all__ = [ 
     "Asset",
     "AssetFinance",
@@ -79,4 +87,12 @@ __all__ = [
     "SupplierResponseDocument",
     "ValidatedDocumentLink",
     "AppUser",
+    "LoginAuditLog",
+    "Permission",
+    "PermissionGroup",
+    "PermissionGroupItem",
+    "Role",
+    "RolePermission",
+    "RolePermissionGroup",
+    "UserRole",
 ]

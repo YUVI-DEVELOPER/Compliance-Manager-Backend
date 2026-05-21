@@ -6,7 +6,6 @@ from time import perf_counter
 
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.staticfiles import StaticFiles
 
 from app.core.config import get_settings
 from app.core.database import engine
@@ -15,6 +14,7 @@ from app.core.logging_config import configure_app_logging
 from app.routers.api_router import api_router
 from app.services.audit_review_scheduler_service import process_due_audit_review_schedules_background
 from app.services.document_vectorization_service import process_queued_document_vectorizations_background
+from app.services.rbac_seed_service import seed_rbac_defaults
 
 settings = get_settings()
 configure_app_logging()
@@ -49,6 +49,7 @@ def _get_status_log_level(status_code: int) -> int:
 async def lifespan(_: FastAPI):
     if settings.RUN_MIGRATIONS_ON_STARTUP:
         await upgrade_to_head_async()
+    await seed_rbac_defaults()
     vectorization_resume_task = None
     audit_review_scheduler_task = None
     if settings.DOCUMENT_VECTORIZATION_ENABLED and settings.DOCUMENT_VECTORIZATION_RESUME_ON_STARTUP:
@@ -80,11 +81,9 @@ app = FastAPI(
 
 upload_dir = Path(settings.FILE_UPLOAD_DIR)
 upload_dir.mkdir(parents=True, exist_ok=True)
-app.mount("/uploads", StaticFiles(directory=str(upload_dir)), name="uploads")
 
 file_storage_dir = Path(settings.FILE_STORAGE_DIR)
 file_storage_dir.mkdir(parents=True, exist_ok=True)
-app.mount("/filestorage", StaticFiles(directory=str(file_storage_dir)), name="filestorage")
 
 app.add_middleware(
     CORSMiddleware,

@@ -45,6 +45,7 @@ from app.services.urs_generation_service import (
     extract_generation_metadata,
     generate_ai_urs_draft,
     get_generation_inputs,
+    sanitize_urs_generation_failure_reason,
     UrsGenerationError,
     UrsGenerationUnavailableError,
 )
@@ -88,6 +89,10 @@ AUTHORED_DOCUMENT_ACTION_APPROVE = "APPROVE"
 AUTHORED_DOCUMENT_ACTION_REJECT = "REJECT"
 AUTHORED_DOCUMENT_ACTION_COMMENT = "COMMENT"
 TEMPLATE_PLACEHOLDER_PATTERN = re.compile(r"{{\s*([a-zA-Z0-9_]+)\s*}}")
+ADDITIONAL_NOTES_SECTION_PATTERN = re.compile(
+    r"\n?##\s+Additional Notes\s*\n.*?(?=\n##\s+|\Z)",
+    re.IGNORECASE | re.DOTALL,
+)
 SOURCE_URS_TEXT_LIMIT = 50000
 SOURCE_URS_PROMPT_LIMIT = 25000
 TEXT_SOURCE_DOCUMENT_EXTENSIONS = {".csv", ".json", ".md", ".rtf", ".txt", ".xml"}
@@ -442,7 +447,7 @@ def _build_document_template_response(template: DocumentTemplate) -> DocumentTem
         template_code=template.template_code,
         template_name=template.template_name,
         document_type=template.document_type,
-        template_content=template.template_content,
+        template_content=_strip_additional_notes_section(template.template_content),
         is_active=template.is_active,
         created_by=template.created_by,
         created_dt=template.created_dt,
@@ -678,11 +683,18 @@ def _generate_document_title(
     return f"{document_type} - {asset_reference} - Release {release.version}"
 
 
-def _merge_template_content(template_content: str, context: dict[str, str]) -> str:
+def _strip_additional_notes_section(template_content: str) -> str:
     normalized_template = template_content.replace("\r\n", "\n").replace("\r", "\n")
+    return ADDITIONAL_NOTES_SECTION_PATTERN.sub("\n", normalized_template).strip()
+
+
+def _merge_template_content(template_content: str, context: dict[str, str]) -> str:
+    normalized_template = _strip_additional_notes_section(template_content)
 
     def replace_match(match: re.Match[str]) -> str:
         key = match.group(1)
+        if key == "additional_notes":
+            return ""
         return context.get(key, "")
 
     return TEMPLATE_PLACEHOLDER_PATTERN.sub(replace_match, normalized_template).strip()
@@ -734,9 +746,6 @@ async def _build_prefill_payload(
     )
     resolved_purpose = _strip_optional(purpose_notes) or _build_default_purpose(asset, release)
     resolved_scope = _build_default_scope(asset, release)
-    resolved_additional_notes = _strip_optional(additional_notes) or (
-        "Add any project-specific requirements, assumptions, or constraints here."
-    )
     generated_on = datetime.now(UTC)
     asset_specs_summary = _format_asset_specs_summary(specs)
     normalized_source_document_url = _strip_optional(source_document_url)
@@ -796,7 +805,6 @@ async def _build_prefill_payload(
         "release_context": _format_release_context(release),
         "release_version": release.version if release is not None else "",
         "asset_specs_summary": asset_specs_summary,
-        "additional_notes": resolved_additional_notes,
         "source_urs_text": source_context_text,
         "source_urs_reference": normalized_source_document_name or normalized_source_document_url or "",
     }
@@ -824,7 +832,6 @@ async def _build_prefill_payload(
             "title": resolved_title,
             "purpose_notes": _strip_optional(purpose_notes),
             "special_instructions": _strip_optional(special_instructions),
-            "additional_notes": _strip_optional(additional_notes),
             "source_document_url": normalized_source_document_url,
             "source_document_name": normalized_source_document_name,
             "source_document_relative_path": normalized_source_relative_path,
@@ -1126,6 +1133,7 @@ async def create_authored_document_from_template(
     )
 
     asset, release = await _resolve_target_context(db, asset_id=payload.asset_id, release_id=payload.release_id)
+    additional_notes = None
     title, content, source_context, _specs = await _build_prefill_payload(
         db,
         document_type=document_type,
@@ -1135,7 +1143,7 @@ async def create_authored_document_from_template(
         title=payload.title,
         purpose_notes=payload.purpose_notes,
         special_instructions=payload.special_instructions,
-        additional_notes=payload.additional_notes,
+        additional_notes=additional_notes,
         source_document_url=payload.source_document_url,
         source_document_name=payload.source_document_name,
         source_document_relative_path=payload.source_document_relative_path,
@@ -1148,7 +1156,7 @@ async def create_authored_document_from_template(
             operation=GENERATION_OPERATION_CREATE,
             purpose_notes=payload.purpose_notes,
             special_instructions=payload.special_instructions,
-            additional_notes=payload.additional_notes,
+            additional_notes=additional_notes,
         ),
     )
 
@@ -1191,6 +1199,7 @@ async def create_authored_document_ai_draft(
         template_code=payload.template_code,
     )
     asset, release = await _resolve_target_context(db, asset_id=payload.asset_id, release_id=payload.release_id)
+    additional_notes = None
     title, deterministic_content, source_context, specs = await _build_prefill_payload(
         db,
         document_type=document_type,
@@ -1200,7 +1209,7 @@ async def create_authored_document_ai_draft(
         title=payload.title,
         purpose_notes=payload.purpose_notes,
         special_instructions=payload.special_instructions,
-        additional_notes=payload.additional_notes,
+        additional_notes=additional_notes,
         source_document_url=payload.source_document_url,
         source_document_name=payload.source_document_name,
         source_document_relative_path=payload.source_document_relative_path,
@@ -1219,21 +1228,22 @@ async def create_authored_document_ai_draft(
             source_context=source_context,
             purpose_notes=payload.purpose_notes,
             special_instructions=payload.special_instructions,
-            additional_notes=payload.additional_notes,
+            additional_notes=additional_notes,
             operation=GENERATION_OPERATION_CREATE,
         )
         content = ai_draft.content
         generation_event = ai_draft.generation_metadata
     except (UrsGenerationUnavailableError, UrsGenerationError) as exc:
+        safe_reason = sanitize_urs_generation_failure_reason(str(exc))
         if not payload.fallback_to_template_prefill:
-            raise ServiceUnavailableError(str(exc)) from exc
+            raise ServiceUnavailableError(safe_reason or "AI-assisted generation could not be completed") from exc
         generation_event = _build_template_prefill_generation_event(
             requested_mode=GENERATION_MODE_AI_ASSISTED,
             operation=GENERATION_OPERATION_CREATE,
             purpose_notes=payload.purpose_notes,
             special_instructions=payload.special_instructions,
-            additional_notes=payload.additional_notes,
-            fallback_reason=str(exc),
+            additional_notes=additional_notes,
+            fallback_reason=safe_reason,
         )
 
     source_context = append_generation_metadata(source_context, generation_event)
@@ -1290,7 +1300,7 @@ async def regenerate_authored_document_ai_content(
     source_urs_inputs = _get_source_urs_context(document.source_context_json)
     purpose_notes = _strip_optional(payload.purpose_notes) or existing_inputs["purpose_notes"]
     special_instructions = _strip_optional(payload.special_instructions) or existing_inputs["special_instructions"]
-    additional_notes = _strip_optional(payload.additional_notes) or existing_inputs["additional_notes"]
+    additional_notes = None
     title_override = payload.title if payload.title is not None else document.title
 
     title, deterministic_content, source_context, specs = await _build_prefill_payload(
@@ -1334,7 +1344,8 @@ async def regenerate_authored_document_ai_content(
             existing_content=existing_content if payload.operation == "IMPROVE" else None,
         )
     except (UrsGenerationUnavailableError, UrsGenerationError) as exc:
-        raise ServiceUnavailableError(str(exc)) from exc
+        safe_reason = sanitize_urs_generation_failure_reason(str(exc))
+        raise ServiceUnavailableError(safe_reason or "AI-assisted generation could not be completed") from exc
 
     document.title = title
     document.content = ai_draft.content

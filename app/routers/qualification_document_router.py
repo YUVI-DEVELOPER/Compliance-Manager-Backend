@@ -3,7 +3,9 @@ import uuid
 from fastapi import APIRouter, Depends, Query, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.auth_dependencies import require_permission
 from app.core.database import get_db
+from app.schemas.auth_schema import CurrentUser
 from app.schemas.qualification_document_schema import (
     ApiResponse,
     QualificationDocumentCreate,
@@ -33,6 +35,7 @@ async def qualification_document_list(
     supplier_id: uuid.UUID | None = Query(default=None),
     qualification_type: str | None = Query(default=None),
     status_value: str | None = Query(default=None, alias="status"),
+    current_user: CurrentUser = Depends(require_permission("DOCUMENT_VIEW")),
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, object]:
     data = await get_qualification_documents(
@@ -53,6 +56,7 @@ async def qualification_document_list(
 @router.get("/asset/{asset_id}/qualification-documents", response_model=ApiResponse)
 async def qualification_document_list_by_asset(
     asset_id: uuid.UUID,
+    current_user: CurrentUser = Depends(require_permission("DOCUMENT_VIEW")),
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, object]:
     data = await get_qualification_documents(db, asset_id=asset_id)
@@ -66,6 +70,7 @@ async def qualification_document_list_by_asset(
 @router.get("/release/{release_id}/qualification-documents", response_model=ApiResponse)
 async def qualification_document_list_by_release(
     release_id: uuid.UUID,
+    current_user: CurrentUser = Depends(require_permission("DOCUMENT_VIEW")),
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, object]:
     data = await get_qualification_documents(db, release_id=release_id)
@@ -79,6 +84,7 @@ async def qualification_document_list_by_release(
 @router.get("/supplier/{supplier_id}/qualification-documents", response_model=ApiResponse)
 async def qualification_document_list_by_supplier(
     supplier_id: uuid.UUID,
+    current_user: CurrentUser = Depends(require_permission("DOCUMENT_VIEW")),
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, object]:
     data = await get_qualification_documents(db, supplier_id=supplier_id)
@@ -92,6 +98,7 @@ async def qualification_document_list_by_supplier(
 @router.post("/qualification-documents", response_model=ApiResponse, status_code=status.HTTP_201_CREATED)
 async def qualification_document_create(
     payload: QualificationDocumentCreate,
+    current_user: CurrentUser = Depends(require_permission("DOCUMENT_UPLOAD")),
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, object]:
     data = await create_qualification_document(db, payload)
@@ -105,6 +112,7 @@ async def qualification_document_create(
 @router.get("/qualification-documents/{qualification_document_id}", response_model=ApiResponse)
 async def qualification_document_detail(
     qualification_document_id: uuid.UUID,
+    current_user: CurrentUser = Depends(require_permission("DOCUMENT_VIEW")),
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, object]:
     data = await get_qualification_document_by_id(db, qualification_document_id)
@@ -119,6 +127,7 @@ async def qualification_document_detail(
 async def qualification_document_update(
     qualification_document_id: uuid.UUID,
     payload: QualificationDocumentUpdate,
+    current_user: CurrentUser = Depends(require_permission("DOCUMENT_UPDATE")),
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, object]:
     data = await update_qualification_document(db, qualification_document_id, payload)
@@ -132,6 +141,7 @@ async def qualification_document_update(
 @router.get("/qualification-documents/{qualification_document_id}/history", response_model=ApiResponse)
 async def qualification_document_history(
     qualification_document_id: uuid.UUID,
+    current_user: CurrentUser = Depends(require_permission("DOCUMENT_VIEW")),
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, object]:
     data = await get_qualification_document_history(db, qualification_document_id)
@@ -146,6 +156,7 @@ async def qualification_document_history(
 async def qualification_document_submit_for_review(
     qualification_document_id: uuid.UUID,
     payload: QualificationDocumentWorkflowActionRequest,
+    current_user: CurrentUser = Depends(require_permission("DOCUMENT_UPDATE")),
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, object]:
     data = await submit_qualification_document_for_review(db, qualification_document_id, payload)
@@ -160,6 +171,7 @@ async def qualification_document_submit_for_review(
 async def qualification_document_accept(
     qualification_document_id: uuid.UUID,
     payload: QualificationDocumentWorkflowActionRequest,
+    current_user: CurrentUser = Depends(require_permission("AUDIT_FINDING_REVIEW")),
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, object]:
     data = await accept_qualification_document(db, qualification_document_id, payload)
@@ -174,6 +186,7 @@ async def qualification_document_accept(
 async def qualification_document_reject(
     qualification_document_id: uuid.UUID,
     payload: QualificationDocumentWorkflowActionRequest,
+    current_user: CurrentUser = Depends(require_permission("AUDIT_FINDING_REVIEW")),
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, object]:
     data = await reject_qualification_document(db, qualification_document_id, payload)
@@ -188,6 +201,7 @@ async def qualification_document_reject(
 async def qualification_document_request_clarification(
     qualification_document_id: uuid.UUID,
     payload: QualificationDocumentWorkflowActionRequest,
+    current_user: CurrentUser = Depends(require_permission("AUDIT_FINDING_REVIEW")),
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, object]:
     data = await request_qualification_document_clarification(db, qualification_document_id, payload)
@@ -201,6 +215,7 @@ async def qualification_document_request_clarification(
 @router.delete("/qualification-documents/{qualification_document_id}", response_model=ApiResponse)
 async def qualification_document_delete(
     qualification_document_id: uuid.UUID,
+    current_user: CurrentUser = Depends(require_permission("DOCUMENT_DELETE")),
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, object]:
     await delete_qualification_document(db, qualification_document_id)

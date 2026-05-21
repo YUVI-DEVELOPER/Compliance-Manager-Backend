@@ -75,6 +75,8 @@ class Settings:
     LLM_PROJECT_ID: str | None = os.getenv("LLM_PROJECT_ID", os.getenv("AI_PROJECT_ID"))
     LLM_TIMEOUT_SECONDS: float = float(os.getenv("LLM_TIMEOUT_SECONDS", os.getenv("AI_TIMEOUT_SECONDS", "45")))
     LLM_MAX_RETRIES: int = int(os.getenv("LLM_MAX_RETRIES", "1"))
+    LLM_MAX_OUTPUT_TOKENS: int = _env_int("LLM_MAX_OUTPUT_TOKENS", 2048)
+    URS_GENERATION_MAX_PROMPT_CHARS: int = _env_int("URS_GENERATION_MAX_PROMPT_CHARS", 12000)
     VEEVA_PUBLISH_ENABLED: bool = os.getenv("VEEVA_PUBLISH_ENABLED", "false").lower() == "true"
     VEEVA_BASE_URL: str = os.getenv("VEEVA_BASE_URL", "")
     VEEVA_PUBLISH_ENDPOINT: str = os.getenv("VEEVA_PUBLISH_ENDPOINT", "")
@@ -87,6 +89,8 @@ class Settings:
     VEEVA_URS_DOCUMENT_TYPE: str = os.getenv("VEEVA_URS_DOCUMENT_TYPE", "URS")
     VEEVA_URS_DOCUMENT_CLASS: str = os.getenv("VEEVA_URS_DOCUMENT_CLASS", "User Requirements Specification")
     VEEVA_MCP_BASE_URL: str = os.getenv("VEEVA_MCP_BASE_URL", "http://127.0.0.1:8010").rstrip("/")
+    VEEVA_AUDIT_EXTRACTION_CHUNK_DAYS: int = _env_int("VEEVA_AUDIT_EXTRACTION_CHUNK_DAYS", 14)
+    VEEVA_AUDIT_LOOKBACK_DAYS: int = _env_int("VEEVA_AUDIT_LOOKBACK_DAYS", 30)
     FILE_UPLOAD_DIR: str = os.getenv("FILE_UPLOAD_DIR", str(BASE_DIR / "uploads"))
     FILE_STORAGE_DIR: str = os.getenv("FILE_STORAGE_DIR", str(BASE_DIR / "filestorage"))
     MAX_FILE_UPLOAD_MB: int = int(os.getenv("MAX_FILE_UPLOAD_MB", "25"))
@@ -116,6 +120,13 @@ class Settings:
     DOCUMENT_AI_CONFIDENCE_THRESHOLD: float = float(os.getenv("DOCUMENT_AI_CONFIDENCE_THRESHOLD", "0.68"))
     DOCUMENT_AI_MAX_TEXT_CHARS: int = int(os.getenv("DOCUMENT_AI_MAX_TEXT_CHARS", "20000"))
     DOCUMENT_AI_OCR_MAX_PAGES: int = int(os.getenv("DOCUMENT_AI_OCR_MAX_PAGES", "3"))
+    JWT_SECRET_KEY: str = os.getenv("JWT_SECRET_KEY", "")
+    JWT_ALGORITHM: str = os.getenv("JWT_ALGORITHM", "HS256")
+    ACCESS_TOKEN_EXPIRE_MINUTES: int = _env_int("ACCESS_TOKEN_EXPIRE_MINUTES", 480)
+    DEFAULT_ADMIN_EMAIL: str = os.getenv("DEFAULT_ADMIN_EMAIL", "")
+    DEFAULT_ADMIN_PASSWORD: str = os.getenv("DEFAULT_ADMIN_PASSWORD", "")
+    DEFAULT_ADMIN_NAME: str = os.getenv("DEFAULT_ADMIN_NAME", "System Admin")
+    PASSWORD_HASH_SCHEME: str = os.getenv("PASSWORD_HASH_SCHEME", "bcrypt")
 
     @property
     def sqlalchemy_database_url(self) -> URL:

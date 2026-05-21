@@ -26,6 +26,13 @@ GENERATION_OPERATION_REGENERATE = "REGENERATE"
 GENERATION_OPERATION_IMPROVE = "IMPROVE"
 GENERATION_HISTORY_LIMIT = 20
 URS_GENERATION_PROMPT_VERSION = "urs-ai-draft-v1"
+PROMPT_TEMPLATE_CONTENT_CHARS = 2500
+PROMPT_BASELINE_DRAFT_CHARS = 4500
+PROMPT_EXISTING_CONTENT_CHARS = 3000
+PROMPT_SOURCE_TEXT_CHARS = 1800
+PROMPT_RELEASE_TEXT_CHARS = 1000
+PROMPT_SPEC_TEXT_CHARS = 300
+PROMPT_MAX_SPECS = 20
 
 
 class UrsGenerationError(Exception):
@@ -47,6 +54,44 @@ def _strip_optional(value: str | None) -> str | None:
         return None
     stripped = value.strip()
     return stripped or None
+
+
+def _truncate_for_prompt(value: Any, max_chars: int) -> Any:
+    if not isinstance(value, str):
+        return value
+    normalized = value.strip()
+    if len(normalized) <= max_chars:
+        return normalized
+    return f"{normalized[:max_chars].rstrip()}\n\n[Truncated for AI prompt size]"
+
+
+def sanitize_urs_generation_failure_reason(reason: str | None) -> str | None:
+    normalized = _strip_optional(reason)
+    if normalized is None:
+        return None
+
+    lowered = normalized.lower()
+    if any(marker in lowered for marker in ("request too large", "tokens per minute", "tpm", "status 413")):
+        return (
+            "The AI provider rejected the request because the draft context was too large for the configured model. "
+            "The system used template prefill instead."
+        )
+    if "rate limit" in lowered or "provider rate limits" in lowered or "status 429" in lowered:
+        return "The AI provider rate limit was reached. The system used template prefill instead."
+    if "authentication" in lowered or "api_key" in lowered or "api key" in lowered:
+        return "The AI provider is not configured correctly. The system used template prefill instead."
+    if "timed out" in lowered or "timeout" in lowered:
+        return "The AI provider timed out. The system used template prefill instead."
+    if "communication failed" in lowered:
+        return "The AI provider could not be reached. The system used template prefill instead."
+    if "llm_enabled is false" in lowered:
+        return "AI-assisted generation is disabled. The system used template prefill instead."
+    if "llm_model is not configured" in lowered:
+        return "The AI model is not configured. The system used template prefill instead."
+    if "llm_api_key is not configured" in lowered:
+        return "The AI API key is not configured. The system used template prefill instead."
+
+    return "AI-assisted generation could not be completed. The system used template prefill instead."
 
 
 def _deepcopy_dict(value: dict[str, Any] | None) -> dict[str, Any]:
@@ -84,7 +129,6 @@ def build_generation_metadata(
         "inputs": {
             "purpose_notes": _strip_optional(purpose_notes),
             "special_instructions": _strip_optional(special_instructions),
-            "additional_notes": _strip_optional(additional_notes),
         },
     }
 
@@ -126,7 +170,6 @@ def append_generation_metadata(
         if isinstance(inputs, dict):
             merge_inputs["purpose_notes"] = inputs.get("purpose_notes")
             merge_inputs["special_instructions"] = inputs.get("special_instructions")
-            merge_inputs["additional_notes"] = inputs.get("additional_notes")
         merge_inputs["generated_on"] = generation_metadata.get("generated_at")
 
     return next_context
@@ -181,7 +224,6 @@ def get_generation_inputs(source_context: dict[str, Any] | None) -> dict[str, st
                 return {
                     "purpose_notes": _strip_optional(inputs.get("purpose_notes")),
                     "special_instructions": _strip_optional(inputs.get("special_instructions")),
-                    "additional_notes": _strip_optional(inputs.get("additional_notes")),
                 }
 
         merge_inputs = source_context.get("merge_inputs")
@@ -189,13 +231,11 @@ def get_generation_inputs(source_context: dict[str, Any] | None) -> dict[str, st
             return {
                 "purpose_notes": _strip_optional(merge_inputs.get("purpose_notes")),
                 "special_instructions": _strip_optional(merge_inputs.get("special_instructions")),
-                "additional_notes": _strip_optional(merge_inputs.get("additional_notes")),
             }
 
     return {
         "purpose_notes": None,
         "special_instructions": None,
-        "additional_notes": None,
     }
 
 
@@ -209,6 +249,48 @@ def _summarize_specs(specs: list[AssetSpec]) -> list[dict[str, Any]]:
         }
         for spec in specs
     ]
+
+
+def _summarize_specs_for_prompt(specs: list[AssetSpec]) -> list[dict[str, Any]]:
+    return [
+        {
+            "group": _truncate_for_prompt(spec.parameter_grouping, PROMPT_SPEC_TEXT_CHARS),
+            "name": _truncate_for_prompt(spec.parameter_name, PROMPT_SPEC_TEXT_CHARS),
+            "value": _truncate_for_prompt(spec.parameter_value, PROMPT_SPEC_TEXT_CHARS),
+            "guidance": _truncate_for_prompt(spec.guidelines, PROMPT_SPEC_TEXT_CHARS),
+        }
+        for spec in specs[:PROMPT_MAX_SPECS]
+    ]
+
+
+def _compact_prompt_source_context(source_context: dict[str, Any]) -> dict[str, Any]:
+    compact = copy.deepcopy(source_context)
+    compact.pop("generation_history", None)
+    compact.pop("generation", None)
+
+    source_urs = compact.get("source_urs")
+    if isinstance(source_urs, dict):
+        source_urs["text"] = _truncate_for_prompt(source_urs.get("text"), PROMPT_SOURCE_TEXT_CHARS)
+
+    release = compact.get("release")
+    if isinstance(release, dict):
+        for field in ("system_config_report", "documentation_text"):
+            if field in release:
+                release[field] = _truncate_for_prompt(release.get(field), PROMPT_RELEASE_TEXT_CHARS)
+
+    specs = compact.get("asset_specs")
+    if isinstance(specs, list):
+        compact["asset_specs"] = [
+            {
+                key: _truncate_for_prompt(value, PROMPT_SPEC_TEXT_CHARS)
+                for key, value in spec.items()
+                if key in {"parameter_grouping", "parameter_name", "parameter_value", "guidelines"}
+            }
+            for spec in specs[:PROMPT_MAX_SPECS]
+            if isinstance(spec, dict)
+        ]
+
+    return compact
 
 
 def _build_prompt_instructions(operation: str) -> str:
@@ -252,8 +334,14 @@ def _build_prompt_input(
         "release_id": str(release.release_id) if release is not None else None,
         "version": release.version if release is not None else None,
         "documentation_mode": release.documentation_mode if release is not None else None,
-        "system_config_report": release.system_config_report if release is not None else None,
-        "documentation_text": release.documentation_text if release is not None else None,
+        "system_config_report": _truncate_for_prompt(
+            release.system_config_report if release is not None else None,
+            PROMPT_RELEASE_TEXT_CHARS,
+        ),
+        "documentation_text": _truncate_for_prompt(
+            release.documentation_text if release is not None else None,
+            PROMPT_RELEASE_TEXT_CHARS,
+        ),
     }
 
     prompt_payload = {
@@ -263,7 +351,7 @@ def _build_prompt_input(
         "template": {
             "template_code": template.template_code,
             "template_name": template.template_name,
-            "template_content": template.template_content,
+            "template_content": _truncate_for_prompt(template.template_content, PROMPT_TEMPLATE_CONTENT_CHARS),
         },
         "asset": {
             "asset_uuid": str(asset.asset_uuid),
@@ -278,18 +366,64 @@ def _build_prompt_input(
             "asset_tags": asset.tags,
         },
         "release": release_context,
-        "asset_specs": _summarize_specs(specs),
+        "asset_specs": _summarize_specs_for_prompt(specs),
         "user_notes": {
-            "purpose_notes": _strip_optional(purpose_notes),
-            "special_instructions": _strip_optional(special_instructions),
-            "additional_notes": _strip_optional(additional_notes),
+            "purpose_notes": _truncate_for_prompt(_strip_optional(purpose_notes), 1200),
+            "special_instructions": _truncate_for_prompt(_strip_optional(special_instructions), 1200),
         },
-        "structured_source_context": source_context,
-        "deterministic_baseline_draft": deterministic_content,
-        "existing_draft_content": _strip_optional(existing_content),
+        "structured_source_context": _compact_prompt_source_context(source_context),
+        "deterministic_baseline_draft": _truncate_for_prompt(deterministic_content, PROMPT_BASELINE_DRAFT_CHARS),
+        "existing_draft_content": _truncate_for_prompt(_strip_optional(existing_content), PROMPT_EXISTING_CONTENT_CHARS),
     }
 
-    return json.dumps(prompt_payload, ensure_ascii=True, indent=2)
+    serialized = json.dumps(prompt_payload, ensure_ascii=True, indent=2)
+    max_prompt_chars = max(4000, get_settings().URS_GENERATION_MAX_PROMPT_CHARS)
+    if len(serialized) <= max_prompt_chars:
+        return serialized
+
+    prompt_payload["structured_source_context"] = {
+        "target": prompt_payload["structured_source_context"].get("target"),
+        "asset": prompt_payload["structured_source_context"].get("asset"),
+        "release": prompt_payload["structured_source_context"].get("release"),
+        "source_urs_present": bool(
+            isinstance(prompt_payload["structured_source_context"].get("source_urs"), dict)
+            and prompt_payload["structured_source_context"]["source_urs"].get("text_present")
+        ),
+    }
+    prompt_payload["template"]["template_content"] = _truncate_for_prompt(
+        prompt_payload["template"]["template_content"],
+        1200,
+    )
+    prompt_payload["deterministic_baseline_draft"] = _truncate_for_prompt(
+        prompt_payload["deterministic_baseline_draft"],
+        2500,
+    )
+    prompt_payload["existing_draft_content"] = _truncate_for_prompt(
+        prompt_payload["existing_draft_content"],
+        1800,
+    )
+    prompt_payload["asset_specs"] = prompt_payload["asset_specs"][:10]
+    serialized = json.dumps(prompt_payload, ensure_ascii=True, indent=2)
+    if len(serialized) <= max_prompt_chars:
+        return serialized
+
+    minimal_payload = {
+        "document_title": title,
+        "document_type": template.document_type,
+        "operation": operation,
+        "template": {
+            "template_code": template.template_code,
+            "template_name": template.template_name,
+        },
+        "asset": prompt_payload["asset"],
+        "release": release_context,
+        "asset_specs": prompt_payload["asset_specs"][:5],
+        "user_notes": prompt_payload["user_notes"],
+        "deterministic_baseline_draft": _truncate_for_prompt(deterministic_content, 1800),
+        "existing_draft_content": _truncate_for_prompt(_strip_optional(existing_content), 1200),
+        "prompt_note": "Some context was omitted to stay within the configured AI prompt size.",
+    }
+    return json.dumps(minimal_payload, ensure_ascii=True, indent=2)
 
 
 def _extract_chat_completion_output_text(payload: dict[str, Any]) -> str:
@@ -398,6 +532,7 @@ async def _generate_with_openai_compatible(
             {"role": "system", "content": instructions},
             {"role": "user", "content": prompt_input},
         ],
+        "max_tokens": max(256, settings.LLM_MAX_OUTPUT_TOKENS),
     }
     max_attempts = max(1, settings.LLM_MAX_RETRIES + 1)
 

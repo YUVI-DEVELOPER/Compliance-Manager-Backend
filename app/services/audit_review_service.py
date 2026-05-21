@@ -1,16 +1,19 @@
+import logging
 import uuid
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from sqlalchemy import Select, delete, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.config import get_settings
 from app.models.asset import Asset
 from app.models.audit_review_finding import AuditReviewFinding
 from app.models.audit_review_job import AuditReviewJob
 from app.models.audit_review_report import AuditReviewReport
 from app.models.audit_review_score import AuditReviewScore
 from app.models.audit_trail_record import AuditTrailRecord
+from app.schemas.auth_schema import CurrentUser
 from app.schemas.audit_review_schema import (
     AUDIT_REVIEW_STATUS_ANALYZED,
     AUDIT_REVIEW_STATUS_ANALYZING,
@@ -58,6 +61,8 @@ from app.services.audit_review_scoring_service import (
 from app.services.veeva_audit_mcp_client import VeevaAuditMcpClient, VeevaAuditMcpClientError
 
 
+logger = logging.getLogger(__name__)
+
 DELETE_ACTION_TERMS = ("delete", "remove", "purge")
 PERMISSION_CHANGE_TERMS = ("role", "permission", "access", "security", "group")
 EXTRACTABLE_STATUSES = {
@@ -70,6 +75,10 @@ ANALYZABLE_STATUSES = {
     AUDIT_REVIEW_STATUS_PARTIAL_EXTRACTION,
     AUDIT_REVIEW_STATUS_ANALYZED,
 }
+SYSTEM_AUDIT_REVIEW_ACTOR = "audit-review-scheduler"
+DEFAULT_VEEVA_AUDIT_EXTRACTION_CHUNK_DAYS = 14
+DEFAULT_VEEVA_AUDIT_LOOKBACK_DAYS = 30
+VEEVA_AUDIT_LOOKBACK_CALENDAR_BOUNDARY_GRACE_DAYS = 1
 
 
 class AuditReviewServiceError(Exception):
@@ -192,6 +201,71 @@ def _safe_error_message(value: Any) -> str:
     return text[:1000]
 
 
+def _safe_int(value: Any, default: int = 0) -> int:
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return default
+
+
+def _mcp_failure_data(mcp_response: dict[str, Any]) -> dict[str, Any]:
+    data = mcp_response.get("data")
+    return data if isinstance(data, dict) else {}
+
+
+def _actor_from_current_user(current_user: CurrentUser | None) -> dict[str, Any] | None:
+    if current_user is None:
+        return None
+    email = str(current_user.email or "").strip()
+    full_name = str(current_user.full_name or "").strip()
+    display_name = full_name or email
+    if not display_name:
+        return None
+    return {
+        "actor_type": "USER",
+        "user_id": str(current_user.id),
+        "full_name": full_name or None,
+        "email": email or None,
+        "display_name": display_name,
+        "roles": list(current_user.roles or []),
+        "permissions": list(current_user.permissions or []),
+    }
+
+
+def _system_actor() -> dict[str, Any]:
+    return {
+        "actor_type": "SYSTEM",
+        "user_id": None,
+        "full_name": SYSTEM_AUDIT_REVIEW_ACTOR,
+        "email": None,
+        "display_name": SYSTEM_AUDIT_REVIEW_ACTOR,
+        "roles": [],
+        "permissions": [],
+    }
+
+
+def _actor_label(actor: dict[str, Any] | None) -> str | None:
+    if actor is None:
+        return None
+    return str(actor.get("display_name") or actor.get("email") or "").strip() or None
+
+
+def _workflow_actor(
+    current_user: CurrentUser | None,
+    *,
+    period_basis: str | None = None,
+    trigger_mode: str | None = None,
+) -> dict[str, Any] | None:
+    user_actor = _actor_from_current_user(current_user)
+    if user_actor is not None:
+        return user_actor
+    normalized_period = str(period_basis or "").strip().upper()
+    normalized_trigger = str(trigger_mode or "").strip().upper()
+    if normalized_period == "SCHEDULED" or normalized_trigger.startswith("SCHEDULED"):
+        return _system_actor()
+    return None
+
+
 def _utc_now() -> datetime:
     return datetime.now(UTC)
 
@@ -204,6 +278,68 @@ def _to_utc(value: datetime) -> datetime:
 
 def _iso_utc(value: datetime) -> str:
     return _to_utc(value).replace(microsecond=0).isoformat().replace("+00:00", "Z")
+
+
+def _review_window_chunks(start_dt: datetime, end_dt: datetime, chunk_days: int) -> list[tuple[datetime, datetime]]:
+    start = _to_utc(start_dt)
+    end = _to_utc(end_dt)
+    if end <= start:
+        return []
+
+    window_days = max(1, _safe_int(chunk_days, DEFAULT_VEEVA_AUDIT_EXTRACTION_CHUNK_DAYS))
+    chunk_delta = timedelta(days=window_days)
+    chunks: list[tuple[datetime, datetime]] = []
+    cursor = start
+    while cursor < end:
+        chunk_end = min(cursor + chunk_delta, end)
+        chunks.append((cursor, chunk_end))
+        cursor = chunk_end
+    return chunks
+
+
+def _audit_extraction_chunk_days(client: VeevaAuditMcpClient) -> int:
+    configured = getattr(client.settings, "VEEVA_AUDIT_EXTRACTION_CHUNK_DAYS", DEFAULT_VEEVA_AUDIT_EXTRACTION_CHUNK_DAYS)
+    try:
+        return max(1, int(configured))
+    except (TypeError, ValueError):
+        return DEFAULT_VEEVA_AUDIT_EXTRACTION_CHUNK_DAYS
+
+
+def _audit_lookback_days(client: VeevaAuditMcpClient) -> int:
+    configured = getattr(client.settings, "VEEVA_AUDIT_LOOKBACK_DAYS", DEFAULT_VEEVA_AUDIT_LOOKBACK_DAYS)
+    try:
+        return max(1, min(int(configured), DEFAULT_VEEVA_AUDIT_LOOKBACK_DAYS))
+    except (TypeError, ValueError):
+        return DEFAULT_VEEVA_AUDIT_LOOKBACK_DAYS
+
+
+def _audit_lookback_boundary_grace_days(lookback_days: int) -> int:
+    return VEEVA_AUDIT_LOOKBACK_CALENDAR_BOUNDARY_GRACE_DAYS if lookback_days < DEFAULT_VEEVA_AUDIT_LOOKBACK_DAYS else 0
+
+
+def _oldest_supported_audit_start(reference_dt: datetime, lookback_days: int) -> datetime:
+    return _to_utc(reference_dt) - timedelta(days=lookback_days + _audit_lookback_boundary_grace_days(lookback_days))
+
+
+def _normalized_record_dedupe_key(audit_trail_type: str, normalized: dict[str, Any]) -> str:
+    source_key = str(normalized.get("source_record_key") or "").strip()
+    if source_key:
+        return f"{audit_trail_type}:{source_key}"
+    fingerprint = "|".join(
+        str(normalized.get(key) or "")
+        for key in (
+            "event_timestamp",
+            "user_id",
+            "action_type",
+            "object_type",
+            "object_name",
+            "object_id",
+            "field_name",
+            "old_value",
+            "new_value",
+        )
+    )
+    return f"{audit_trail_type}:fingerprint:{fingerprint}"
 
 
 def build_audit_review_candidate_key(
@@ -651,10 +787,11 @@ async def create_audit_review_job(
     period_basis: str = "MANUAL",
     trigger_mode: str = "MANUAL",
     input_snapshot_extra: dict[str, Any] | None = None,
+    current_user: CurrentUser | None = None,
 ) -> AuditReviewJobCreateResponse:
     asset = await _require_asset(db, asset_id)
-    if payload.review_end_dt <= payload.review_start_dt:
-        raise AuditReviewValidationError("review_end_dt must be after review_start_dt")
+    if payload.review_end_dt < payload.review_start_dt:
+        raise AuditReviewValidationError("review_start_dt must be before or equal to review_end_dt")
 
     review_scope, selected_audit_trail_types = _normalize_metadata_selection(
         payload.review_scope,
@@ -663,6 +800,8 @@ async def create_audit_review_job(
     )
     audit_trail_type = selected_audit_trail_types[0] if selected_audit_trail_types else DEFAULT_AUDIT_TRAIL_TYPE
     now = _utc_now()
+    actor = _workflow_actor(current_user, period_basis=period_basis, trigger_mode=trigger_mode)
+    actor_label = _actor_label(actor)
     input_snapshot = {
         "asset_id": str(asset.asset_uuid),
         "asset_code": asset.asset_id,
@@ -675,7 +814,8 @@ async def create_audit_review_job(
         "veeva_instance_name": payload.veeva_instance_name,
         "veeva_app_name": payload.veeva_app_name,
         "vault_dns": payload.vault_dns,
-        "requested_by": payload.requested_by,
+        "requested_by": actor_label,
+        "requested_actor": actor,
     }
     if input_snapshot_extra:
         input_snapshot.update(input_snapshot_extra)
@@ -700,10 +840,10 @@ async def create_audit_review_job(
         status=AUDIT_REVIEW_STATUS_CREATED,
         input_snapshot_json=input_snapshot,
         extraction_summary_json={},
-        requested_by=payload.requested_by,
-        created_by=payload.requested_by,
+        requested_by=actor_label,
+        created_by=actor_label,
         created_dt=now,
-        modified_by=payload.requested_by,
+        modified_by=actor_label,
         modified_dt=now,
     )
     db.add(job)
@@ -773,6 +913,8 @@ async def extract_audit_review_job(
     db: AsyncSession,
     job_id: uuid.UUID,
     mcp_client: VeevaAuditMcpClient | None = None,
+    *,
+    current_user: CurrentUser | None = None,
 ) -> AuditReviewExtractResponse:
     job = await _require_job(db, job_id)
     if job.status not in EXTRACTABLE_STATUSES:
@@ -783,11 +925,14 @@ async def extract_audit_review_job(
 
     client = mcp_client or VeevaAuditMcpClient()
     now = _utc_now()
+    actor = _workflow_actor(current_user, period_basis=job.period_basis, trigger_mode=job.trigger_mode)
+    actor_label = _actor_label(actor)
     job.status = AUDIT_REVIEW_STATUS_EXTRACTING
     job.started_at = now
     job.completed_at = None
     job.error_message = None
     job.modified_dt = now
+    job.modified_by = actor_label or job.modified_by
     await db.commit()
 
     extracted_at = _utc_now()
@@ -797,83 +942,227 @@ async def extract_audit_review_job(
     type_summaries: dict[str, dict[str, Any]] = {}
     successful_types: list[str] = []
     failed_types: list[str] = []
+    partial_types: list[str] = []
     record_count = 0
+    chunk_days = _audit_extraction_chunk_days(client)
+    lookback_days = _audit_lookback_days(client)
+    lookback_grace_days = _audit_lookback_boundary_grace_days(lookback_days)
+    oldest_supported_start = _oldest_supported_audit_start(now, lookback_days)
+    if _to_utc(job.review_start_dt) < oldest_supported_start:
+        message = (
+            "Veeva audit extraction cannot start because the requested review period begins "
+            f"before the Vault audit endpoint lookback window of {lookback_days} day(s). "
+            "The review period was not clamped; choose a more recent period or use an audit source with longer retention."
+        )
+        extraction_summary = {
+            "record_count": 0,
+            "review_scope": _job_review_scope(job),
+            "audit_trail_type": job.audit_trail_type,
+            "selected_audit_trail_types": selected_audit_trail_types,
+            "successful_audit_trail_types": [],
+            "failed_audit_trail_types": selected_audit_trail_types,
+            "partial_audit_trail_types": [],
+            "audit_types": {
+                audit_trail_type: {
+                    "status": "FAILED",
+                    "record_count": 0,
+                    "mcp_record_count": 0,
+                    "error_message": message,
+                    "failed_at": _iso_utc(_utc_now()),
+                    "veeva_lookback_days": lookback_days,
+                    "calendar_boundary_grace_days": lookback_grace_days,
+                    "oldest_supported_start_dt": _iso_utc(oldest_supported_start),
+                    "requested_review_start_dt": _iso_utc(job.review_start_dt),
+                    "requested_review_end_dt": _iso_utc(job.review_end_dt),
+                    "period_was_clamped": False,
+                }
+                for audit_trail_type in selected_audit_trail_types
+            },
+            "mcp_base_url": client.base_url,
+            "chunk_days": chunk_days,
+            "veeva_lookback_days": lookback_days,
+            "calendar_boundary_grace_days": lookback_grace_days,
+            "oldest_supported_start_dt": _iso_utc(oldest_supported_start),
+            "requested_review_start_dt": _iso_utc(job.review_start_dt),
+            "requested_review_end_dt": _iso_utc(job.review_end_dt),
+            "period_was_clamped": False,
+            "extracted_at": _iso_utc(extracted_at),
+            "extracted_by": actor_label,
+            "extracted_actor": actor,
+        }
+        await _mark_job_failed(db, job, message, extraction_summary=extraction_summary)
+        raise AuditReviewExtractionError(
+            message,
+            data={
+                "veeva_lookback_days": lookback_days,
+                "calendar_boundary_grace_days": lookback_grace_days,
+                "oldest_supported_start_dt": _iso_utc(oldest_supported_start),
+                "requested_review_start_dt": _iso_utc(job.review_start_dt),
+                "requested_review_end_dt": _iso_utc(job.review_end_dt),
+                "period_was_clamped": False,
+                "failed_audit_trail_types": selected_audit_trail_types,
+                "audit_types": extraction_summary["audit_types"],
+            },
+        )
 
     for audit_trail_type in selected_audit_trail_types:
-        request_payload = {
-            "audit_trail_type": audit_trail_type,
-            "review_start_dt": _iso_utc(job.review_start_dt),
-            "review_end_dt": _iso_utc(job.review_end_dt),
-            "events": [],
-            "objects": [],
-            "limit": 200,
-        }
-
-        try:
-            mcp_response = await client.get_audit_trail(request_payload)
-        except VeevaAuditMcpClientError as exc:
-            failed_types.append(audit_trail_type)
-            type_summaries[audit_trail_type] = {
-                "status": "FAILED",
-                "record_count": 0,
-                "error_message": _safe_error_message(exc.message),
-                "mcp_base_url": client.base_url,
-                "failed_at": _iso_utc(_utc_now()),
-                "data": exc.data,
-            }
-            continue
-
-        if mcp_response.get("success") is not True:
-            failed_types.append(audit_trail_type)
-            mcp_message = _safe_error_message(mcp_response.get("message"))
-            type_summaries[audit_trail_type] = {
-                "status": "FAILED",
-                "record_count": 0,
-                "error_message": mcp_message,
-                "mcp_base_url": client.base_url,
-                "mcp_status_code": mcp_response.get("_mcp_status_code"),
-                "failed_at": _iso_utc(_utc_now()),
-            }
-            continue
-
-        mcp_data = mcp_response.get("data") or {}
-        records = mcp_data.get("records") if isinstance(mcp_data, dict) else None
-        if not isinstance(records, list):
-            failed_types.append(audit_trail_type)
-            type_summaries[audit_trail_type] = {
-                "status": "FAILED",
-                "record_count": 0,
-                "error_message": "Veeva MCP audit trail response did not include a records list.",
-                "mcp_base_url": client.base_url,
-                "mcp_status_code": mcp_response.get("_mcp_status_code"),
-                "failed_at": _iso_utc(_utc_now()),
-            }
-            continue
-
+        chunks = _review_window_chunks(job.review_start_dt, job.review_end_dt, chunk_days)
+        chunk_summaries: list[dict[str, Any]] = []
         stored_count = 0
         normalization_errors = 0
-        for item in records:
-            if not isinstance(item, dict):
-                continue
-            try:
-                normalized = normalize_audit_record(audit_trail_type, item)
-            except Exception:
-                normalization_errors += 1
-                continue
-            db.add(_build_record_model(job, normalized, extracted_at))
-            stored_count += 1
+        duplicate_record_count = 0
+        mcp_record_count = 0
+        successful_chunk_count = 0
+        failed_chunk_count = 0
+        seen_record_keys: set[str] = set()
 
-        successful_types.append(audit_trail_type)
+        for chunk_start_dt, chunk_end_dt in chunks:
+            request_payload = {
+                "audit_trail_type": audit_trail_type,
+                "review_start_dt": _iso_utc(chunk_start_dt),
+                "review_end_dt": _iso_utc(chunk_end_dt),
+                "events": [],
+                "objects": [],
+                "limit": 200,
+            }
+
+            try:
+                mcp_response = await client.get_audit_trail(request_payload)
+            except VeevaAuditMcpClientError as exc:
+                failed_chunk_count += 1
+                chunk_summaries.append(
+                    {
+                        "status": "FAILED",
+                        "review_start_dt": request_payload["review_start_dt"],
+                        "review_end_dt": request_payload["review_end_dt"],
+                        "record_count": 0,
+                        "error_message": _safe_error_message(exc.message),
+                        "mcp_base_url": client.base_url,
+                        "failed_at": _iso_utc(_utc_now()),
+                        "data": exc.data,
+                    }
+                )
+                continue
+
+            if mcp_response.get("success") is not True:
+                failed_chunk_count += 1
+                mcp_message = _safe_error_message(mcp_response.get("message"))
+                failure_data = _mcp_failure_data(mcp_response)
+                logger.warning(
+                    "Veeva audit extraction chunk failed.",
+                    extra={
+                        "event": "audit_review_veeva_chunk_failed",
+                        "job_id": str(job.job_id),
+                        "audit_trail_type": audit_trail_type,
+                        "review_start_dt": request_payload["review_start_dt"],
+                        "review_end_dt": request_payload["review_end_dt"],
+                        "mcp_status_code": mcp_response.get("_mcp_status_code"),
+                        "mcp_message": mcp_message,
+                        "veeva_failure": failure_data,
+                    },
+                )
+                chunk_summaries.append(
+                    {
+                        "status": "FAILED",
+                        "review_start_dt": request_payload["review_start_dt"],
+                        "review_end_dt": request_payload["review_end_dt"],
+                        "record_count": 0,
+                        "error_message": mcp_message,
+                        "mcp_base_url": client.base_url,
+                        "mcp_status_code": mcp_response.get("_mcp_status_code"),
+                        "data": failure_data,
+                        "failed_at": _iso_utc(_utc_now()),
+                    }
+                )
+                continue
+
+            mcp_data = mcp_response.get("data") or {}
+            records = mcp_data.get("records") if isinstance(mcp_data, dict) else None
+            if not isinstance(records, list):
+                failed_chunk_count += 1
+                chunk_summaries.append(
+                    {
+                        "status": "FAILED",
+                        "review_start_dt": request_payload["review_start_dt"],
+                        "review_end_dt": request_payload["review_end_dt"],
+                        "record_count": 0,
+                        "error_message": "Veeva MCP audit trail response did not include a records list.",
+                        "mcp_base_url": client.base_url,
+                        "mcp_status_code": mcp_response.get("_mcp_status_code"),
+                        "failed_at": _iso_utc(_utc_now()),
+                    }
+                )
+                continue
+
+            successful_chunk_count += 1
+            chunk_stored_count = 0
+            chunk_normalization_errors = 0
+            chunk_duplicate_count = 0
+            chunk_mcp_record_count = _safe_int(mcp_data.get("record_count"), len(records)) if isinstance(mcp_data, dict) else len(records)
+            mcp_record_count += chunk_mcp_record_count
+
+            for item in records:
+                if not isinstance(item, dict):
+                    continue
+                try:
+                    normalized = normalize_audit_record(audit_trail_type, item)
+                except Exception:
+                    normalization_errors += 1
+                    chunk_normalization_errors += 1
+                    continue
+                dedupe_key = _normalized_record_dedupe_key(audit_trail_type, normalized)
+                if dedupe_key in seen_record_keys:
+                    duplicate_record_count += 1
+                    chunk_duplicate_count += 1
+                    continue
+                seen_record_keys.add(dedupe_key)
+                db.add(_build_record_model(job, normalized, extracted_at))
+                stored_count += 1
+                chunk_stored_count += 1
+
+            chunk_summary = {
+                "status": "EXTRACTED",
+                "review_start_dt": request_payload["review_start_dt"],
+                "review_end_dt": request_payload["review_end_dt"],
+                "record_count": chunk_stored_count,
+                "mcp_record_count": chunk_mcp_record_count,
+                "normalization_error_count": chunk_normalization_errors,
+                "duplicate_record_count": chunk_duplicate_count,
+                "mcp_base_url": client.base_url,
+                "mcp_status_code": mcp_response.get("_mcp_status_code"),
+                "extracted_at": _iso_utc(extracted_at),
+            }
+            chunk_summaries.append(chunk_summary)
+
+        if successful_chunk_count > 0:
+            successful_types.append(audit_trail_type)
+        if successful_chunk_count == 0:
+            failed_types.append(audit_trail_type)
+        elif failed_chunk_count > 0:
+            partial_types.append(audit_trail_type)
         record_count += stored_count
+        type_status = "EXTRACTED"
+        if successful_chunk_count == 0:
+            type_status = "FAILED"
+        elif failed_chunk_count > 0:
+            type_status = "PARTIAL_EXTRACTED"
         type_summary = {
-            "status": "EXTRACTED",
+            "status": type_status,
             "record_count": stored_count,
+            "mcp_record_count": mcp_record_count,
             "mcp_base_url": client.base_url,
             "extracted_at": _iso_utc(extracted_at),
             "normalization_error_count": normalization_errors,
+            "duplicate_record_count": duplicate_record_count,
+            "chunk_days": chunk_days,
+            "chunk_count": len(chunks),
+            "successful_chunk_count": successful_chunk_count,
+            "failed_chunk_count": failed_chunk_count,
+            "chunks": chunk_summaries,
         }
-        if isinstance(mcp_data, dict) and "record_count" in mcp_data:
-            type_summary["mcp_record_count"] = mcp_data["record_count"]
+        if successful_chunk_count == 0:
+            type_summary["error_message"] = "All extraction chunks failed for this audit trail type."
+            type_summary["failed_at"] = _iso_utc(_utc_now())
         type_summaries[audit_trail_type] = type_summary
 
     extraction_summary = {
@@ -883,9 +1172,13 @@ async def extract_audit_review_job(
         "selected_audit_trail_types": selected_audit_trail_types,
         "successful_audit_trail_types": successful_types,
         "failed_audit_trail_types": failed_types,
+        "partial_audit_trail_types": partial_types,
         "audit_types": type_summaries,
         "mcp_base_url": client.base_url,
+        "chunk_days": chunk_days,
         "extracted_at": _iso_utc(extracted_at),
+        "extracted_by": actor_label,
+        "extracted_actor": actor,
     }
 
     if not successful_types:
@@ -896,15 +1189,18 @@ async def extract_audit_review_job(
             data={"failed_audit_trail_types": failed_types, "audit_types": type_summaries},
         )
 
-    job.status = AUDIT_REVIEW_STATUS_PARTIAL_EXTRACTION if failed_types else AUDIT_REVIEW_STATUS_EXTRACTED
+    job.status = AUDIT_REVIEW_STATUS_PARTIAL_EXTRACTION if failed_types or partial_types else AUDIT_REVIEW_STATUS_EXTRACTED
     job.extraction_summary_json = extraction_summary
     job.error_message = (
-        "One or more selected audit trail extractions failed."
+        "One or more selected audit trail extraction chunks failed."
+        if partial_types and not failed_types
+        else "One or more selected audit trail extractions failed."
         if failed_types
         else None
     )
     job.completed_at = extracted_at
     job.modified_dt = extracted_at
+    job.modified_by = actor_label or job.modified_by
     await db.commit()
 
     return AuditReviewExtractResponse(
@@ -940,6 +1236,8 @@ async def analyze_audit_review_job(
     db: AsyncSession,
     job_id: uuid.UUID,
     payload: AuditReviewAnalyzeRequest,
+    *,
+    current_user: CurrentUser | None = None,
 ) -> AuditReviewAnalyzeResponse:
     job = await _require_job(db, job_id)
     if job.status not in ANALYZABLE_STATUSES:
@@ -962,9 +1260,12 @@ async def analyze_audit_review_job(
         raise AuditReviewValidationError(str(exc), data={"business_timezone": payload.business_timezone}) from exc
 
     started_at = _utc_now()
+    actor = _workflow_actor(current_user, period_basis=job.period_basis, trigger_mode=job.trigger_mode)
+    actor_label = _actor_label(actor)
     job.status = AUDIT_REVIEW_STATUS_ANALYZING
     job.error_message = None
     job.modified_dt = started_at
+    job.modified_by = actor_label or job.modified_by
     await db.commit()
 
     check_results = run_deterministic_audit_checks(records, analysis_config)
@@ -994,12 +1295,15 @@ async def analyze_audit_review_job(
         "business_end_hour": analysis_config.business_end_hour,
         "check_count": len(check_results),
         "checklist_applicability": [item.to_applicability_dict() for item in check_results],
+        "analyzed_by": actor_label,
+        "analyzed_actor": actor,
     }
     job.status = AUDIT_REVIEW_STATUS_ANALYZED
     job.analysis_summary_json = analysis_summary
     job.error_message = None
     job.completed_at = analyzed_at
     job.modified_dt = analyzed_at
+    job.modified_by = actor_label or job.modified_by
     await db.commit()
 
     return AuditReviewAnalyzeResponse(
@@ -1060,4 +1364,15 @@ async def get_audit_review_job_scores(
 
 
 async def get_audit_review_metadata() -> dict[str, Any]:
-    return get_metadata_response()
+    settings = get_settings()
+    client = VeevaAuditMcpClient(settings)
+    lookback_days = _audit_lookback_days(client)
+    metadata = get_metadata_response()
+    metadata.update(
+        {
+            "veeva_audit_lookback_days": lookback_days,
+            "veeva_audit_calendar_boundary_grace_days": _audit_lookback_boundary_grace_days(lookback_days),
+            "veeva_audit_extraction_chunk_days": _audit_extraction_chunk_days(client),
+        }
+    )
+    return metadata

@@ -1,9 +1,13 @@
 import uuid
+from io import BytesIO
 
 from fastapi import APIRouter, Depends, Query, status
+from fastapi.responses import StreamingResponse
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.auth_dependencies import require_permission
 from app.core.database import get_db
+from app.schemas.auth_schema import CurrentUser
 from app.schemas.authored_document_schema import (
     ApiResponse,
     AuthoredDocumentAiRegenerateRequest,
@@ -38,6 +42,7 @@ from app.services.authored_document_service import (
     update_authored_document,
     update_document_template,
 )
+from app.services.authored_document_pdf_service import build_authored_document_pdf
 from app.services.veeva_publish_service import (
     get_authored_document_publish_status,
     publish_authored_document_to_veeva,
@@ -51,6 +56,7 @@ router = APIRouter(tags=["authored-document"])
 async def document_template_list(
     document_type: str | None = Query(default=None),
     active_only: bool = Query(default=True),
+    current_user: CurrentUser = Depends(require_permission("DOCUMENT_VIEW")),
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, object]:
     data = await get_document_templates(db, document_type=document_type, active_only=active_only)
@@ -64,6 +70,7 @@ async def document_template_list(
 @router.get("/document-templates/by-code/{template_code}", response_model=ApiResponse)
 async def document_template_detail_by_code(
     template_code: str,
+    current_user: CurrentUser = Depends(require_permission("DOCUMENT_VIEW")),
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, object]:
     data = await get_document_template_by_code(db, template_code)
@@ -77,6 +84,7 @@ async def document_template_detail_by_code(
 @router.get("/document-templates/{template_id}", response_model=ApiResponse)
 async def document_template_detail(
     template_id: uuid.UUID,
+    current_user: CurrentUser = Depends(require_permission("DOCUMENT_VIEW")),
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, object]:
     data = await get_document_template_by_id(db, template_id)
@@ -90,6 +98,7 @@ async def document_template_detail(
 @router.post("/document-templates", response_model=ApiResponse, status_code=status.HTTP_201_CREATED)
 async def document_template_create(
     payload: DocumentTemplateCreate,
+    current_user: CurrentUser = Depends(require_permission("DOCUMENT_UPLOAD")),
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, object]:
     data = await create_document_template(db, payload)
@@ -104,6 +113,7 @@ async def document_template_create(
 async def document_template_update(
     template_id: uuid.UUID,
     payload: DocumentTemplateUpdate,
+    current_user: CurrentUser = Depends(require_permission("DOCUMENT_UPDATE")),
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, object]:
     data = await update_document_template(db, template_id, payload)
@@ -117,6 +127,7 @@ async def document_template_update(
 @router.delete("/document-templates/{template_id}", response_model=ApiResponse)
 async def document_template_delete(
     template_id: uuid.UUID,
+    current_user: CurrentUser = Depends(require_permission("DOCUMENT_DELETE")),
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, object]:
     await delete_document_template(db, template_id)
@@ -130,6 +141,7 @@ async def document_template_delete(
 @router.get("/asset/{asset_id}/authored-documents", response_model=ApiResponse)
 async def authored_document_list_by_asset(
     asset_id: uuid.UUID,
+    current_user: CurrentUser = Depends(require_permission("DOCUMENT_VIEW")),
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, object]:
     data = await get_authored_documents_by_asset(db, asset_id)
@@ -143,6 +155,7 @@ async def authored_document_list_by_asset(
 @router.get("/release/{release_id}/authored-documents", response_model=ApiResponse)
 async def authored_document_list_by_release(
     release_id: uuid.UUID,
+    current_user: CurrentUser = Depends(require_permission("DOCUMENT_VIEW")),
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, object]:
     data = await get_authored_documents_by_release(db, release_id)
@@ -156,6 +169,7 @@ async def authored_document_list_by_release(
 @router.post("/authored-documents/create-from-template", response_model=ApiResponse, status_code=status.HTTP_201_CREATED)
 async def authored_document_create_from_template(
     payload: AuthoredDocumentCreateFromTemplateRequest,
+    current_user: CurrentUser = Depends(require_permission("DOCUMENT_UPLOAD")),
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, object]:
     data = await create_authored_document_from_template(db, payload)
@@ -169,6 +183,7 @@ async def authored_document_create_from_template(
 @router.post("/authored-documents/create-ai-draft", response_model=ApiResponse, status_code=status.HTTP_201_CREATED)
 async def authored_document_create_ai_draft(
     payload: AuthoredDocumentCreateAiDraftRequest,
+    current_user: CurrentUser = Depends(require_permission("DOCUMENT_UPLOAD")),
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, object]:
     data = await create_authored_document_ai_draft(db, payload)
@@ -182,6 +197,7 @@ async def authored_document_create_ai_draft(
 @router.get("/authored-documents/{authored_document_id}", response_model=ApiResponse)
 async def authored_document_detail(
     authored_document_id: uuid.UUID,
+    current_user: CurrentUser = Depends(require_permission("DOCUMENT_VIEW")),
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, object]:
     data = await get_authored_document_by_id(db, authored_document_id)
@@ -192,10 +208,28 @@ async def authored_document_detail(
     }
 
 
+@router.get("/authored-documents/{authored_document_id}/preview-pdf")
+async def authored_document_preview_pdf(
+    authored_document_id: uuid.UUID,
+    current_user: CurrentUser = Depends(require_permission("DOCUMENT_VIEW")),
+    db: AsyncSession = Depends(get_db),
+) -> StreamingResponse:
+    pdf = await build_authored_document_pdf(db, authored_document_id)
+    return StreamingResponse(
+        BytesIO(pdf.content),
+        media_type=pdf.media_type,
+        headers={
+            "Content-Disposition": f'inline; filename="{pdf.file_name}"',
+            "Cache-Control": "no-store",
+        },
+    )
+
+
 @router.put("/authored-documents/{authored_document_id}", response_model=ApiResponse)
 async def authored_document_update(
     authored_document_id: uuid.UUID,
     payload: AuthoredDocumentUpdate,
+    current_user: CurrentUser = Depends(require_permission("DOCUMENT_UPDATE")),
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, object]:
     data = await update_authored_document(db, authored_document_id, payload)
@@ -210,6 +244,7 @@ async def authored_document_update(
 async def authored_document_regenerate_ai_content(
     authored_document_id: uuid.UUID,
     payload: AuthoredDocumentAiRegenerateRequest,
+    current_user: CurrentUser = Depends(require_permission("DOCUMENT_UPDATE")),
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, object]:
     data = await regenerate_authored_document_ai_content(db, authored_document_id, payload)
@@ -224,6 +259,7 @@ async def authored_document_regenerate_ai_content(
 async def authored_document_submit_for_review(
     authored_document_id: uuid.UUID,
     payload: AuthoredDocumentWorkflowActionRequest,
+    current_user: CurrentUser = Depends(require_permission("DOCUMENT_UPDATE")),
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, object]:
     data = await submit_authored_document_for_review(db, authored_document_id, payload)
@@ -238,6 +274,7 @@ async def authored_document_submit_for_review(
 async def authored_document_request_changes(
     authored_document_id: uuid.UUID,
     payload: AuthoredDocumentWorkflowActionRequest,
+    current_user: CurrentUser = Depends(require_permission("DOCUMENT_UPDATE")),
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, object]:
     data = await request_authored_document_changes(db, authored_document_id, payload)
@@ -252,6 +289,7 @@ async def authored_document_request_changes(
 async def authored_document_approve(
     authored_document_id: uuid.UUID,
     payload: AuthoredDocumentWorkflowActionRequest,
+    current_user: CurrentUser = Depends(require_permission("DOCUMENT_UPDATE")),
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, object]:
     data = await approve_authored_document(db, authored_document_id, payload)
@@ -266,6 +304,7 @@ async def authored_document_approve(
 async def authored_document_reject(
     authored_document_id: uuid.UUID,
     payload: AuthoredDocumentWorkflowActionRequest,
+    current_user: CurrentUser = Depends(require_permission("DOCUMENT_UPDATE")),
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, object]:
     data = await reject_authored_document(db, authored_document_id, payload)
@@ -280,6 +319,7 @@ async def authored_document_reject(
 async def authored_document_comment(
     authored_document_id: uuid.UUID,
     payload: AuthoredDocumentCommentRequest,
+    current_user: CurrentUser = Depends(require_permission("AUDIT_COMMENT_ADD")),
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, object]:
     data = await comment_on_authored_document(db, authored_document_id, payload)
@@ -293,6 +333,7 @@ async def authored_document_comment(
 @router.get("/authored-documents/{authored_document_id}/history", response_model=ApiResponse)
 async def authored_document_history(
     authored_document_id: uuid.UUID,
+    current_user: CurrentUser = Depends(require_permission("DOCUMENT_VIEW")),
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, object]:
     data = await get_authored_document_history(db, authored_document_id)
@@ -306,6 +347,7 @@ async def authored_document_history(
 @router.get("/authored-documents/{authored_document_id}/publish-status", response_model=ApiResponse)
 async def authored_document_publish_status(
     authored_document_id: uuid.UUID,
+    current_user: CurrentUser = Depends(require_permission("DOCUMENT_VIEW")),
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, object]:
     data = await get_authored_document_publish_status(db, authored_document_id)
@@ -320,6 +362,7 @@ async def authored_document_publish_status(
 async def authored_document_publish_to_veeva(
     authored_document_id: uuid.UUID,
     payload: AuthoredDocumentPublishRequest,
+    current_user: CurrentUser = Depends(require_permission("DOCUMENT_UPDATE")),
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, object]:
     data = await publish_authored_document_to_veeva(db, authored_document_id, payload)
@@ -334,6 +377,7 @@ async def authored_document_publish_to_veeva(
 async def authored_document_retry_publish(
     authored_document_id: uuid.UUID,
     payload: AuthoredDocumentPublishRequest,
+    current_user: CurrentUser = Depends(require_permission("DOCUMENT_UPDATE")),
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, object]:
     data = await retry_authored_document_publish_to_veeva(db, authored_document_id, payload)
@@ -347,6 +391,7 @@ async def authored_document_retry_publish(
 @router.delete("/authored-documents/{authored_document_id}", response_model=ApiResponse)
 async def authored_document_delete(
     authored_document_id: uuid.UUID,
+    current_user: CurrentUser = Depends(require_permission("DOCUMENT_DELETE")),
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, object]:
     await delete_authored_document(db, authored_document_id)

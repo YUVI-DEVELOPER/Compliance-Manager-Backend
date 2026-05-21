@@ -8,9 +8,13 @@ Add this backend environment variable:
 
 ```env
 VEEVA_MCP_BASE_URL=http://127.0.0.1:8010
+VEEVA_AUDIT_EXTRACTION_CHUNK_DAYS=14
+VEEVA_AUDIT_LOOKBACK_DAYS=30
 ```
 
 The Compliance Manager backend does not store Veeva Vault credentials. Vault DNS, username, password, client ID, and session handling remain in the sibling `veeva_mcp_server`.
+Large audit-review windows are split into `VEEVA_AUDIT_EXTRACTION_CHUNK_DAYS` sized MCP requests per selected audit trail type before analysis.
+Requests older than `VEEVA_AUDIT_LOOKBACK_DAYS` fail fast with a clear extraction error so review periods are not silently clamped.
 
 ## Endpoints
 

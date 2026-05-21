@@ -3,6 +3,7 @@ import uuid
 from fastapi import APIRouter, Depends, Query, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.auth_dependencies import require_permission
 from app.core.database import get_db
 from app.schemas.supplier_evaluation_schema import (
     ApiResponse,
@@ -55,7 +56,7 @@ from app.services.supplier_requirement_service import (
     update_supplier_requirement_response,
 )
 
-router = APIRouter(tags=["supplier-evaluation"])
+router = APIRouter(tags=["supplier-evaluation"], dependencies=[Depends(require_permission("SUPPLIER_VIEW"))])
 
 
 @router.get("/supplier-evaluations", response_model=ApiResponse)
@@ -85,7 +86,12 @@ async def supplier_evaluation_detail(
     }
 
 
-@router.post("/supplier-evaluations", response_model=ApiResponse, status_code=status.HTTP_201_CREATED)
+@router.post(
+    "/supplier-evaluations",
+    response_model=ApiResponse,
+    status_code=status.HTTP_201_CREATED,
+    dependencies=[Depends(require_permission("SUPPLIER_CREATE"))],
+)
 async def supplier_evaluation_create(
     payload: SupplierEvaluationCreate,
     db: AsyncSession = Depends(get_db),
@@ -98,7 +104,11 @@ async def supplier_evaluation_create(
     }
 
 
-@router.put("/supplier-evaluations/{evaluation_id}", response_model=ApiResponse)
+@router.put(
+    "/supplier-evaluations/{evaluation_id}",
+    response_model=ApiResponse,
+    dependencies=[Depends(require_permission("SUPPLIER_UPDATE"))],
+)
 async def supplier_evaluation_update(
     evaluation_id: uuid.UUID,
     payload: SupplierEvaluationUpdate,
@@ -112,7 +122,11 @@ async def supplier_evaluation_update(
     }
 
 
-@router.post("/supplier-evaluations/{evaluation_id}/open", response_model=ApiResponse)
+@router.post(
+    "/supplier-evaluations/{evaluation_id}/open",
+    response_model=ApiResponse,
+    dependencies=[Depends(require_permission("SUPPLIER_UPDATE"))],
+)
 async def supplier_evaluation_open(
     evaluation_id: uuid.UUID,
     payload: SupplierEvaluationWorkflowActionRequest,
@@ -126,7 +140,11 @@ async def supplier_evaluation_open(
     }
 
 
-@router.post("/supplier-evaluations/{evaluation_id}/lock", response_model=ApiResponse)
+@router.post(
+    "/supplier-evaluations/{evaluation_id}/lock",
+    response_model=ApiResponse,
+    dependencies=[Depends(require_permission("SUPPLIER_UPDATE"))],
+)
 async def supplier_evaluation_lock(
     evaluation_id: uuid.UUID,
     payload: SupplierEvaluationWorkflowActionRequest,
@@ -140,7 +158,11 @@ async def supplier_evaluation_lock(
     }
 
 
-@router.post("/supplier-evaluations/{evaluation_id}/run-analysis", response_model=ApiResponse)
+@router.post(
+    "/supplier-evaluations/{evaluation_id}/run-analysis",
+    response_model=ApiResponse,
+    dependencies=[Depends(require_permission("SUPPLIER_UPDATE"))],
+)
 async def supplier_evaluation_run_analysis(
     evaluation_id: uuid.UUID,
     payload: SupplierEvaluationAnalysisRunRequest,
@@ -206,7 +228,11 @@ async def supplier_evaluation_requirement_list(
     }
 
 
-@router.post("/supplier-evaluations/{evaluation_id}/requirements/seed", response_model=ApiResponse)
+@router.post(
+    "/supplier-evaluations/{evaluation_id}/requirements/seed",
+    response_model=ApiResponse,
+    dependencies=[Depends(require_permission("SUPPLIER_UPDATE"))],
+)
 async def supplier_evaluation_requirement_seed(
     evaluation_id: uuid.UUID,
     payload: EvaluationRequirementSeedRequest,
@@ -220,7 +246,12 @@ async def supplier_evaluation_requirement_seed(
     }
 
 
-@router.post("/supplier-evaluations/{evaluation_id}/requirements", response_model=ApiResponse, status_code=status.HTTP_201_CREATED)
+@router.post(
+    "/supplier-evaluations/{evaluation_id}/requirements",
+    response_model=ApiResponse,
+    status_code=status.HTTP_201_CREATED,
+    dependencies=[Depends(require_permission("SUPPLIER_UPDATE"))],
+)
 async def supplier_evaluation_requirement_create(
     evaluation_id: uuid.UUID,
     payload: EvaluationRequirementItemCreate,
@@ -234,7 +265,12 @@ async def supplier_evaluation_requirement_create(
     }
 
 
-@router.post("/supplier-evaluations/{evaluation_id}/responses", response_model=ApiResponse, status_code=status.HTTP_201_CREATED)
+@router.post(
+    "/supplier-evaluations/{evaluation_id}/responses",
+    response_model=ApiResponse,
+    status_code=status.HTTP_201_CREATED,
+    dependencies=[Depends(require_permission("SUPPLIER_UPDATE"))],
+)
 async def supplier_evaluation_response_create(
     evaluation_id: uuid.UUID,
     payload: SupplierEvaluationResponseCreate,
@@ -261,7 +297,11 @@ async def supplier_response_detail(
     }
 
 
-@router.put("/supplier-responses/{response_id}", response_model=ApiResponse)
+@router.put(
+    "/supplier-responses/{response_id}",
+    response_model=ApiResponse,
+    dependencies=[Depends(require_permission("SUPPLIER_UPDATE"))],
+)
 async def supplier_response_update(
     response_id: uuid.UUID,
     payload: SupplierEvaluationResponseUpdate,
@@ -275,7 +315,11 @@ async def supplier_response_update(
     }
 
 
-@router.post("/supplier-responses/{response_id}/submit", response_model=ApiResponse)
+@router.post(
+    "/supplier-responses/{response_id}/submit",
+    response_model=ApiResponse,
+    dependencies=[Depends(require_permission("SUPPLIER_UPDATE"))],
+)
 async def supplier_response_submit(
     response_id: uuid.UUID,
     payload: SupplierEvaluationResponseSubmitRequest,
@@ -302,7 +346,12 @@ async def supplier_response_requirement_list(
     }
 
 
-@router.post("/supplier-responses/{response_id}/requirements", response_model=ApiResponse, status_code=status.HTTP_201_CREATED)
+@router.post(
+    "/supplier-responses/{response_id}/requirements",
+    response_model=ApiResponse,
+    status_code=status.HTTP_201_CREATED,
+    dependencies=[Depends(require_permission("SUPPLIER_UPDATE"))],
+)
 async def supplier_response_requirement_create(
     response_id: uuid.UUID,
     payload: SupplierRequirementResponseCreate,
@@ -316,7 +365,11 @@ async def supplier_response_requirement_create(
     }
 
 
-@router.put("/supplier-responses/{response_id}/requirements/bulk-save", response_model=ApiResponse)
+@router.put(
+    "/supplier-responses/{response_id}/requirements/bulk-save",
+    response_model=ApiResponse,
+    dependencies=[Depends(require_permission("SUPPLIER_UPDATE"))],
+)
 async def supplier_response_requirement_bulk_save(
     response_id: uuid.UUID,
     payload: SupplierRequirementResponseBulkSaveRequest,
@@ -343,7 +396,12 @@ async def supplier_response_document_list(
     }
 
 
-@router.post("/supplier-responses/{response_id}/documents", response_model=ApiResponse, status_code=status.HTTP_201_CREATED)
+@router.post(
+    "/supplier-responses/{response_id}/documents",
+    response_model=ApiResponse,
+    status_code=status.HTTP_201_CREATED,
+    dependencies=[Depends(require_permission("DOCUMENT_UPLOAD"))],
+)
 async def supplier_response_document_create(
     response_id: uuid.UUID,
     payload: SupplierResponseDocumentCreate,
@@ -357,7 +415,11 @@ async def supplier_response_document_create(
     }
 
 
-@router.delete("/supplier-response-documents/{document_id}", response_model=ApiResponse)
+@router.delete(
+    "/supplier-response-documents/{document_id}",
+    response_model=ApiResponse,
+    dependencies=[Depends(require_permission("DOCUMENT_DELETE"))],
+)
 async def supplier_response_document_delete(
     document_id: uuid.UUID,
     db: AsyncSession = Depends(get_db),
@@ -370,7 +432,11 @@ async def supplier_response_document_delete(
     }
 
 
-@router.put("/evaluation-requirements/{requirement_item_id}", response_model=ApiResponse)
+@router.put(
+    "/evaluation-requirements/{requirement_item_id}",
+    response_model=ApiResponse,
+    dependencies=[Depends(require_permission("SUPPLIER_UPDATE"))],
+)
 async def supplier_evaluation_requirement_update(
     requirement_item_id: uuid.UUID,
     payload: EvaluationRequirementItemUpdate,
@@ -384,7 +450,11 @@ async def supplier_evaluation_requirement_update(
     }
 
 
-@router.delete("/evaluation-requirements/{requirement_item_id}", response_model=ApiResponse)
+@router.delete(
+    "/evaluation-requirements/{requirement_item_id}",
+    response_model=ApiResponse,
+    dependencies=[Depends(require_permission("SUPPLIER_DELETE"))],
+)
 async def supplier_evaluation_requirement_delete(
     requirement_item_id: uuid.UUID,
     db: AsyncSession = Depends(get_db),
@@ -397,7 +467,11 @@ async def supplier_evaluation_requirement_delete(
     }
 
 
-@router.put("/supplier-requirement-responses/{requirement_response_id}", response_model=ApiResponse)
+@router.put(
+    "/supplier-requirement-responses/{requirement_response_id}",
+    response_model=ApiResponse,
+    dependencies=[Depends(require_permission("SUPPLIER_UPDATE"))],
+)
 async def supplier_requirement_response_update(
     requirement_response_id: uuid.UUID,
     payload: SupplierRequirementResponseUpdate,
@@ -411,7 +485,11 @@ async def supplier_requirement_response_update(
     }
 
 
-@router.delete("/supplier-requirement-responses/{requirement_response_id}", response_model=ApiResponse)
+@router.delete(
+    "/supplier-requirement-responses/{requirement_response_id}",
+    response_model=ApiResponse,
+    dependencies=[Depends(require_permission("SUPPLIER_DELETE"))],
+)
 async def supplier_requirement_response_delete(
     requirement_response_id: uuid.UUID,
     db: AsyncSession = Depends(get_db),

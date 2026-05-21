@@ -3,7 +3,9 @@ import uuid
 from fastapi import APIRouter, BackgroundTasks, Depends, Request, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.auth_dependencies import require_permission
 from app.core.database import get_db
+from app.schemas.auth_schema import CurrentUser
 from app.schemas.document_link_schema import (
     ApiResponse,
     DocumentAiAutofillAnalyzeRequest,
@@ -48,7 +50,10 @@ def _queue_vectorization_if_needed(background_tasks: BackgroundTasks, data: obje
 
 
 @router.post("/document-link/ai-autofill", response_model=ApiResponse)
-async def document_link_ai_autofill(payload: DocumentAiAutofillAnalyzeRequest) -> dict[str, object]:
+async def document_link_ai_autofill(
+    payload: DocumentAiAutofillAnalyzeRequest,
+    current_user: CurrentUser = Depends(require_permission("DOCUMENT_UPLOAD")),
+) -> dict[str, object]:
     data = await analyze_document_link_ai_autofill(payload)
     return {
         "success": True,
@@ -58,7 +63,11 @@ async def document_link_ai_autofill(payload: DocumentAiAutofillAnalyzeRequest) -
 
 
 @router.get("/asset/{asset_id}/documents", response_model=ApiResponse)
-async def asset_document_list(asset_id: uuid.UUID, db: AsyncSession = Depends(get_db)) -> dict[str, object]:
+async def asset_document_list(
+    asset_id: uuid.UUID,
+    current_user: CurrentUser = Depends(require_permission("DOCUMENT_VIEW")),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, object]:
     data = await get_documents_by_asset(db, asset_id)
     return {
         "success": True,
@@ -68,7 +77,11 @@ async def asset_document_list(asset_id: uuid.UUID, db: AsyncSession = Depends(ge
 
 
 @router.get("/asset/{asset_id}/vectorization/summary", response_model=ApiResponse)
-async def asset_vectorization_summary(asset_id: uuid.UUID, db: AsyncSession = Depends(get_db)) -> dict[str, object]:
+async def asset_vectorization_summary(
+    asset_id: uuid.UUID,
+    current_user: CurrentUser = Depends(require_permission("DOCUMENT_VIEW")),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, object]:
     data = await get_asset_vectorization_summary(db, asset_id)
     return {
         "success": True,
@@ -78,7 +91,11 @@ async def asset_vectorization_summary(asset_id: uuid.UUID, db: AsyncSession = De
 
 
 @router.get("/asset/{asset_id}/vectorization/documents", response_model=ApiResponse)
-async def asset_vectorization_documents(asset_id: uuid.UUID, db: AsyncSession = Depends(get_db)) -> dict[str, object]:
+async def asset_vectorization_documents(
+    asset_id: uuid.UUID,
+    current_user: CurrentUser = Depends(require_permission("DOCUMENT_VIEW")),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, object]:
     data = await get_asset_vectorization_documents(db, asset_id)
     return {
         "success": True,
@@ -93,6 +110,7 @@ async def asset_document_create(
     payload: DocumentLinkCreate,
     request: Request,
     background_tasks: BackgroundTasks,
+    current_user: CurrentUser = Depends(require_permission("DOCUMENT_LINK")),
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, object]:
     data = await create_document_for_asset(db, asset_id, payload, base_url=_base_url(request))
@@ -105,7 +123,11 @@ async def asset_document_create(
 
 
 @router.get("/release/{release_id}/documents", response_model=ApiResponse)
-async def release_document_list(release_id: uuid.UUID, db: AsyncSession = Depends(get_db)) -> dict[str, object]:
+async def release_document_list(
+    release_id: uuid.UUID,
+    current_user: CurrentUser = Depends(require_permission("DOCUMENT_VIEW")),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, object]:
     data = await get_documents_by_release(db, release_id)
     return {
         "success": True,
@@ -120,6 +142,7 @@ async def release_document_create(
     payload: DocumentLinkCreate,
     request: Request,
     background_tasks: BackgroundTasks,
+    current_user: CurrentUser = Depends(require_permission("DOCUMENT_LINK")),
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, object]:
     data = await create_document_for_release(db, release_id, payload, base_url=_base_url(request))
@@ -132,7 +155,11 @@ async def release_document_create(
 
 
 @router.get("/document-link/{document_link_id}", response_model=ApiResponse)
-async def document_link_detail(document_link_id: uuid.UUID, db: AsyncSession = Depends(get_db)) -> dict[str, object]:
+async def document_link_detail(
+    document_link_id: uuid.UUID,
+    current_user: CurrentUser = Depends(require_permission("DOCUMENT_VIEW")),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, object]:
     data = await get_document_link_by_id(db, document_link_id)
     return {
         "success": True,
@@ -144,6 +171,7 @@ async def document_link_detail(document_link_id: uuid.UUID, db: AsyncSession = D
 @router.get("/document-link/{document_link_id}/vectorization", response_model=ApiResponse)
 async def document_link_vectorization_detail(
     document_link_id: uuid.UUID,
+    current_user: CurrentUser = Depends(require_permission("DOCUMENT_VIEW")),
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, object]:
     data = await get_document_vectorization_detail(db, document_link_id)
@@ -160,6 +188,7 @@ async def document_link_vectorization_chunks(
     limit: int = 25,
     offset: int = 0,
     search: str | None = None,
+    current_user: CurrentUser = Depends(require_permission("DOCUMENT_VIEW")),
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, object]:
     data = await get_document_vectorization_chunks(
@@ -179,6 +208,7 @@ async def document_link_vectorization_chunks(
 @router.get("/document-link/{document_link_id}/vectorization/report", response_model=ApiResponse)
 async def document_link_vectorization_report(
     document_link_id: uuid.UUID,
+    current_user: CurrentUser = Depends(require_permission("DOCUMENT_VIEW")),
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, object]:
     data = await get_document_vectorization_report(db, document_link_id)
@@ -192,6 +222,7 @@ async def document_link_vectorization_report(
 @router.get("/document-link/{document_link_id}/vectorization/process", response_model=ApiResponse)
 async def document_link_vectorization_process(
     document_link_id: uuid.UUID,
+    current_user: CurrentUser = Depends(require_permission("DOCUMENT_VIEW")),
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, object]:
     data = await get_document_vectorization_process(db, document_link_id)
@@ -205,6 +236,7 @@ async def document_link_vectorization_process(
 @router.post("/document-link/{document_link_id}/vectorization/refresh", response_model=ApiResponse)
 async def document_link_vectorization_refresh(
     document_link_id: uuid.UUID,
+    current_user: CurrentUser = Depends(require_permission("DOCUMENT_VIEW")),
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, object]:
     data = await get_document_vectorization_detail(db, document_link_id)
@@ -221,6 +253,7 @@ async def document_link_update(
     payload: DocumentLinkUpdate,
     request: Request,
     background_tasks: BackgroundTasks,
+    current_user: CurrentUser = Depends(require_permission("DOCUMENT_UPDATE")),
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, object]:
     data = await update_document_link(db, document_link_id, payload, base_url=_base_url(request))
@@ -236,6 +269,7 @@ async def document_link_update(
 async def document_link_delete(
     document_link_id: uuid.UUID,
     background_tasks: BackgroundTasks,
+    current_user: CurrentUser = Depends(require_permission("DOCUMENT_DELETE")),
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, object]:
     await delete_document_link(db, document_link_id)
@@ -252,6 +286,7 @@ async def document_link_vectorization_reprocess(
     document_link_id: uuid.UUID,
     request: Request,
     background_tasks: BackgroundTasks,
+    current_user: CurrentUser = Depends(require_permission("DOCUMENT_UPDATE")),
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, object]:
     data = await reprocess_document_link_vectorization(db, document_link_id, base_url=_base_url(request))

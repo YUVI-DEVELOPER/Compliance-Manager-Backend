@@ -61,9 +61,6 @@ Generated On: {{generated_on}}
 ## Asset Specifications Summary
 {{asset_specs_summary}}
 
-## Additional Notes
-{{additional_notes}}
-
 ## Authoring Notes
 - This draft was prefilled deterministically from Asset Master, Asset Specs, release context, and user-provided notes.
 - Review and refine the content before routing the document into later review or approval phases.

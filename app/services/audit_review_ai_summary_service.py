@@ -18,12 +18,14 @@ from app.models.audit_review_job import AuditReviewJob
 from app.models.audit_review_report import AuditReviewReport
 from app.models.audit_review_score import AuditReviewScore
 from app.models.audit_trail_record import AuditTrailRecord
+from app.schemas.auth_schema import CurrentUser
 from app.schemas.audit_review_schema import (
     AUDIT_REVIEW_AI_SUMMARY_STATUS_FAILED,
     AUDIT_REVIEW_AI_SUMMARY_STATUS_GENERATED,
     AUDIT_REVIEW_AI_SUMMARY_STATUS_GENERATING,
     AUDIT_REVIEW_AI_SUMMARY_STATUS_NOT_REQUESTED,
     AUDIT_REVIEW_REPORT_STATUS_APPROVED,
+    AUDIT_REVIEW_REPORT_STATUS_CHANGES_REQUESTED,
     AUDIT_REVIEW_REPORT_STATUS_DRAFT,
     AUDIT_REVIEW_REPORT_STATUS_REJECTED,
     AUDIT_REVIEW_REPORT_STATUS_SUPERSEDED,
@@ -51,6 +53,7 @@ ALLOWED_REPORT_STATUSES = {
     AUDIT_REVIEW_REPORT_STATUS_UNDER_REVIEW,
     AUDIT_REVIEW_REPORT_STATUS_APPROVED,
     AUDIT_REVIEW_REPORT_STATUS_REJECTED,
+    AUDIT_REVIEW_REPORT_STATUS_CHANGES_REQUESTED,
     AUDIT_REVIEW_REPORT_STATUS_SUPERSEDED,
 }
 FORBIDDEN_KEY_PARTS = (
@@ -102,6 +105,17 @@ def _safe_int(value: Any, fallback: int | None = 0) -> int | None:
         return int(value)
     except (TypeError, ValueError):
         return fallback
+
+
+def _actor_label(current_user: CurrentUser | None) -> str:
+    if current_user is None:
+        raise AuditReviewValidationError("Authenticated user is required for AI summary generation.")
+    full_name = _strip_optional(current_user.full_name)
+    email = _strip_optional(current_user.email)
+    actor = full_name or email
+    if not actor:
+        raise AuditReviewValidationError("Unable to resolve authenticated actor for AI summary generation.")
+    return actor
 
 
 def _to_utc(value: datetime) -> datetime:
@@ -742,6 +756,8 @@ async def generate_audit_review_ai_summary(
     db: AsyncSession,
     report_id: uuid.UUID,
     payload: AuditReviewAiSummaryGenerateRequest,
+    *,
+    current_user: CurrentUser | None = None,
 ) -> AuditReviewAiSummaryResponse:
     report = await _require_report(db, report_id)
     if report.report_status not in ALLOWED_REPORT_STATUSES:
@@ -750,8 +766,10 @@ async def generate_audit_review_ai_summary(
             data={"report_id": str(report.report_id), "status": report.report_status},
         )
 
+    requested_by = _actor_label(current_user)
+
     report.ai_generation_status = AUDIT_REVIEW_AI_SUMMARY_STATUS_GENERATING
-    report.ai_generated_by = payload.requested_by
+    report.ai_generated_by = requested_by
     report.ai_generated_dt = None
     report.ai_model_name = _configured_model_name()
     report.ai_error_message = None
@@ -766,7 +784,7 @@ async def generate_audit_review_ai_summary(
         response = _build_ai_summary_response(
             report,
             ai_configured=False,
-            requested_by=payload.requested_by,
+            requested_by=requested_by,
             summary_style=payload.summary_style,
             include_capa_recommendations=payload.include_capa_recommendations,
         )
@@ -794,7 +812,7 @@ async def generate_audit_review_ai_summary(
         response = _build_ai_summary_response(
             report,
             ai_configured=False,
-            requested_by=payload.requested_by,
+            requested_by=requested_by,
             summary_style=payload.summary_style,
             include_capa_recommendations=payload.include_capa_recommendations,
         )
@@ -807,7 +825,7 @@ async def generate_audit_review_ai_summary(
         response = _build_ai_summary_response(
             report,
             ai_configured=True,
-            requested_by=payload.requested_by,
+            requested_by=requested_by,
             summary_style=payload.summary_style,
             include_capa_recommendations=payload.include_capa_recommendations,
         )
@@ -820,7 +838,7 @@ async def generate_audit_review_ai_summary(
         response = _build_ai_summary_response(
             report,
             ai_configured=True,
-            requested_by=payload.requested_by,
+            requested_by=requested_by,
             summary_style=payload.summary_style,
             include_capa_recommendations=payload.include_capa_recommendations,
         )
@@ -833,7 +851,7 @@ async def generate_audit_review_ai_summary(
     report.ai_generation_status = AUDIT_REVIEW_AI_SUMMARY_STATUS_GENERATED
     report.ai_summary_json = summary_json
     report.ai_summary_markdown = summary_markdown
-    report.ai_generated_by = payload.requested_by
+    report.ai_generated_by = requested_by
     report.ai_generated_dt = generated_at
     report.ai_model_name = model
     report.ai_error_message = None
@@ -843,7 +861,7 @@ async def generate_audit_review_ai_summary(
     response = _build_ai_summary_response(
         report,
         ai_configured=True,
-        requested_by=payload.requested_by,
+        requested_by=requested_by,
         summary_style=payload.summary_style,
         include_capa_recommendations=payload.include_capa_recommendations,
     )

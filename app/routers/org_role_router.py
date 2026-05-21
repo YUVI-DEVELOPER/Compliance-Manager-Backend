@@ -3,7 +3,9 @@ import uuid
 from fastapi import APIRouter, Depends, Query, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.auth_dependencies import require_permission
 from app.core.database import get_db
+from app.schemas.auth_schema import CurrentUser
 from app.schemas.org_role_schema import (
     ApiResponse,
     OrgEntityRoleAssignmentUpdateRequest,
@@ -32,6 +34,7 @@ router = APIRouter(tags=["org_roles"])
 @router.get("/org-roles", response_model=ApiResponse)
 async def org_role_list(
     active_only: bool = Query(default=False),
+    current_user: CurrentUser = Depends(require_permission("ORGANIZATION_VIEW")),
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, object]:
     data = await get_org_roles(db, active_only=active_only)
@@ -43,7 +46,11 @@ async def org_role_list(
 
 
 @router.get("/org-roles/{role_id}", response_model=ApiResponse)
-async def org_role_detail(role_id: uuid.UUID, db: AsyncSession = Depends(get_db)) -> dict[str, object]:
+async def org_role_detail(
+    role_id: uuid.UUID,
+    current_user: CurrentUser = Depends(require_permission("ORGANIZATION_VIEW")),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, object]:
     data = await get_org_role_by_id(db, role_id)
     return {
         "success": True,
@@ -55,6 +62,7 @@ async def org_role_detail(role_id: uuid.UUID, db: AsyncSession = Depends(get_db)
 @router.post("/org-roles", response_model=ApiResponse, status_code=status.HTTP_201_CREATED)
 async def org_role_create(
     payload: OrgRoleCreateRequest,
+    current_user: CurrentUser = Depends(require_permission("ORGANIZATION_CREATE")),
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, object]:
     data = await create_org_role(db, payload)
@@ -69,6 +77,7 @@ async def org_role_create(
 async def org_role_update(
     role_id: uuid.UUID,
     payload: OrgRoleUpdateRequest,
+    current_user: CurrentUser = Depends(require_permission("ORGANIZATION_UPDATE")),
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, object]:
     data = await update_org_role(db, role_id, payload)
@@ -83,6 +92,7 @@ async def org_role_update(
 async def org_role_delete(
     role_id: uuid.UUID,
     modified_by: str | None = Query(default=None),
+    current_user: CurrentUser = Depends(require_permission("ORGANIZATION_DELETE")),
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, object]:
     await delete_org_role(db, role_id, modified_by)
@@ -94,7 +104,11 @@ async def org_role_delete(
 
 
 @router.get("/org-roles/{role_id}/actions", response_model=ApiResponse)
-async def org_role_action_list(role_id: uuid.UUID, db: AsyncSession = Depends(get_db)) -> dict[str, object]:
+async def org_role_action_list(
+    role_id: uuid.UUID,
+    current_user: CurrentUser = Depends(require_permission("ORGANIZATION_VIEW")),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, object]:
     data = await get_org_role_actions(db, role_id)
     return {
         "success": True,
@@ -107,6 +121,7 @@ async def org_role_action_list(role_id: uuid.UUID, db: AsyncSession = Depends(ge
 async def org_role_action_create(
     role_id: uuid.UUID,
     payload: OrgRoleActionCreateRequest,
+    current_user: CurrentUser = Depends(require_permission("ORGANIZATION_UPDATE")),
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, object]:
     data = await create_org_role_action(db, role_id, payload)
@@ -121,6 +136,7 @@ async def org_role_action_create(
 async def org_role_action_update(
     action_id: uuid.UUID,
     payload: OrgRoleActionUpdateRequest,
+    current_user: CurrentUser = Depends(require_permission("ORGANIZATION_UPDATE")),
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, object]:
     data = await update_org_role_action(db, action_id, payload)
@@ -132,7 +148,11 @@ async def org_role_action_update(
 
 
 @router.delete("/org-role-actions/{action_id}", response_model=ApiResponse)
-async def org_role_action_delete(action_id: uuid.UUID, db: AsyncSession = Depends(get_db)) -> dict[str, object]:
+async def org_role_action_delete(
+    action_id: uuid.UUID,
+    current_user: CurrentUser = Depends(require_permission("ORGANIZATION_DELETE")),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, object]:
     await delete_org_role_action(db, action_id)
     return {
         "success": True,
@@ -145,6 +165,7 @@ async def org_role_action_delete(action_id: uuid.UUID, db: AsyncSession = Depend
 async def org_entity_role_assignment_update(
     assignment_id: uuid.UUID,
     payload: OrgEntityRoleAssignmentUpdateRequest,
+    current_user: CurrentUser = Depends(require_permission("ORGANIZATION_UPDATE")),
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, object]:
     data = await update_org_role_assignment(db, assignment_id, payload)
@@ -159,6 +180,7 @@ async def org_entity_role_assignment_update(
 async def org_entity_role_assignment_delete(
     assignment_id: uuid.UUID,
     modified_by: str | None = Query(default=None),
+    current_user: CurrentUser = Depends(require_permission("ORGANIZATION_DELETE")),
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, object]:
     await delete_org_role_assignment(db, assignment_id, modified_by)

@@ -6,7 +6,9 @@ from fastapi.encoders import jsonable_encoder
 from fastapi.responses import HTMLResponse, JSONResponse, StreamingResponse
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.auth_dependencies import require_any_permission, require_permission
 from app.core.database import get_db
+from app.schemas.auth_schema import CurrentUser
 from app.schemas.audit_review_schema import (
     ApiResponse,
     AuditReviewAiSummaryGenerateRequest,
@@ -39,6 +41,7 @@ from app.services.audit_review_report_service import (
     get_audit_review_report,
     list_audit_review_reports_for_asset,
     reject_audit_review_report,
+    request_changes_audit_review_report,
     submit_audit_review_report_for_review,
 )
 from app.services.audit_review_pdf_service import (
@@ -65,6 +68,7 @@ from app.services.audit_review_scheduler_service import (
     update_audit_review_schedule,
     upsert_audit_review_schedule,
 )
+from app.services.asset_service import get_assets
 
 
 router = APIRouter(tags=["audit-review"])
@@ -83,8 +87,14 @@ def _service_error_response(exc: AuditReviewServiceError) -> JSONResponse:
     )
 
 
+def _current_user_actor_name(current_user: CurrentUser) -> str:
+    return current_user.full_name.strip() or str(current_user.email).strip()
+
+
 @router.get("/api/audit-reviews/metadata", response_model=ApiResponse)
-async def audit_review_metadata() -> dict[str, object]:
+async def audit_review_metadata(
+    current_user: CurrentUser = Depends(require_permission("AUDIT_REVIEW_VIEW")),
+) -> dict[str, object]:
     data = await get_audit_review_metadata()
     return {
         "success": True,
@@ -93,14 +103,28 @@ async def audit_review_metadata() -> dict[str, object]:
     }
 
 
+@router.get("/api/audit-reviews/assets", response_model=ApiResponse)
+async def audit_review_assets(
+    current_user: CurrentUser = Depends(require_any_permission(["AUDIT_REVIEW_VIEW", "SCHEDULE_VIEW"])),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, object]:
+    data = await get_assets(db)
+    return {
+        "success": True,
+        "message": "Audit review asset candidates fetched successfully.",
+        "data": data,
+    }
+
+
 @router.post("/asset/{asset_id}/audit-review-jobs", response_model=ApiResponse, status_code=status.HTTP_201_CREATED)
 async def audit_review_job_create(
     asset_id: uuid.UUID,
     payload: AuditReviewJobCreateRequest,
+    current_user: CurrentUser = Depends(require_permission("AUDIT_REVIEW_CREATE")),
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, object] | JSONResponse:
     try:
-        data = await create_audit_review_job(db, asset_id, payload)
+        data = await create_audit_review_job(db, asset_id, payload, current_user=current_user)
     except AuditReviewServiceError as exc:
         return _service_error_response(exc)
 
@@ -114,6 +138,7 @@ async def audit_review_job_create(
 @router.get("/asset/{asset_id}/audit-review-jobs", response_model=ApiResponse)
 async def audit_review_job_list(
     asset_id: uuid.UUID,
+    current_user: CurrentUser = Depends(require_permission("AUDIT_REVIEW_VIEW")),
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, object] | JSONResponse:
     try:
@@ -131,6 +156,7 @@ async def audit_review_job_list(
 @router.get("/asset/{asset_id}/audit-review-reports", response_model=ApiResponse)
 async def audit_review_report_list_for_asset(
     asset_id: uuid.UUID,
+    current_user: CurrentUser = Depends(require_permission("AUDIT_REPORT_VIEW")),
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, object] | JSONResponse:
     try:
@@ -151,6 +177,7 @@ async def asset_audit_review_notifications(
     notification_status: str | None = Query(default=None, alias="status"),
     priority: str | None = Query(default=None),
     limit: int = Query(default=100, ge=1, le=500),
+    current_user: CurrentUser = Depends(require_permission("NOTIFICATION_VIEW")),
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, object] | JSONResponse:
     try:
@@ -175,10 +202,11 @@ async def asset_audit_review_notifications(
 async def audit_review_schedule_create_or_update(
     asset_id: uuid.UUID,
     payload: AuditReviewScheduleUpsertRequest,
+    current_user: CurrentUser = Depends(require_permission("SCHEDULE_CREATE")),
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, object] | JSONResponse:
     try:
-        data = await upsert_audit_review_schedule(db, asset_id, payload)
+        data = await upsert_audit_review_schedule(db, asset_id, payload, current_user=current_user)
     except AuditReviewServiceError as exc:
         return _service_error_response(exc)
 
@@ -192,6 +220,7 @@ async def audit_review_schedule_create_or_update(
 @router.get("/asset/{asset_id}/audit-review-schedules", response_model=ApiResponse)
 async def audit_review_schedule_list_for_asset(
     asset_id: uuid.UUID,
+    current_user: CurrentUser = Depends(require_permission("SCHEDULE_VIEW")),
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, object] | JSONResponse:
     try:
@@ -210,10 +239,11 @@ async def audit_review_schedule_list_for_asset(
 async def audit_review_schedule_update(
     schedule_id: uuid.UUID,
     payload: AuditReviewSchedulePatchRequest,
+    current_user: CurrentUser = Depends(require_permission("SCHEDULE_UPDATE")),
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, object] | JSONResponse:
     try:
-        data = await update_audit_review_schedule(db, schedule_id, payload)
+        data = await update_audit_review_schedule(db, schedule_id, payload, current_user=current_user)
     except AuditReviewServiceError as exc:
         return _service_error_response(exc)
 
@@ -227,6 +257,7 @@ async def audit_review_schedule_update(
 @router.post("/audit-review-schedules/{schedule_id}/run-now", response_model=ApiResponse)
 async def audit_review_schedule_run_now(
     schedule_id: uuid.UUID,
+    current_user: CurrentUser = Depends(require_permission("SCHEDULE_RUN")),
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, object] | JSONResponse:
     try:
@@ -243,6 +274,7 @@ async def audit_review_schedule_run_now(
 
 @router.post("/audit-review-scheduler/run-due", response_model=ApiResponse)
 async def audit_review_scheduler_run_due(
+    current_user: CurrentUser = Depends(require_permission("SCHEDULE_RUN")),
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, object] | JSONResponse:
     try:
@@ -260,6 +292,7 @@ async def audit_review_scheduler_run_due(
 @router.get("/audit-review-schedules/{schedule_id}/runs", response_model=ApiResponse)
 async def audit_review_schedule_runs(
     schedule_id: uuid.UUID,
+    current_user: CurrentUser = Depends(require_permission("SCHEDULE_VIEW")),
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, object] | JSONResponse:
     try:
@@ -277,6 +310,7 @@ async def audit_review_schedule_runs(
 @router.get("/audit-review-jobs/{job_id}", response_model=ApiResponse)
 async def audit_review_job_detail(
     job_id: uuid.UUID,
+    current_user: CurrentUser = Depends(require_permission("AUDIT_REVIEW_VIEW")),
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, object] | JSONResponse:
     try:
@@ -294,10 +328,11 @@ async def audit_review_job_detail(
 @router.post("/audit-review-jobs/{job_id}/extract", response_model=ApiResponse)
 async def audit_review_job_extract(
     job_id: uuid.UUID,
+    current_user: CurrentUser = Depends(require_permission("AUDIT_REVIEW_EXTRACT")),
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, object] | JSONResponse:
     try:
-        data = await extract_audit_review_job(db, job_id)
+        data = await extract_audit_review_job(db, job_id, current_user=current_user)
     except AuditReviewServiceError as exc:
         return _service_error_response(exc)
 
@@ -312,10 +347,11 @@ async def audit_review_job_extract(
 async def audit_review_job_analyze(
     job_id: uuid.UUID,
     payload: AuditReviewAnalyzeRequest | None = None,
+    current_user: CurrentUser = Depends(require_permission("AUDIT_REVIEW_ANALYZE")),
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, object] | JSONResponse:
     try:
-        data = await analyze_audit_review_job(db, job_id, payload or AuditReviewAnalyzeRequest())
+        data = await analyze_audit_review_job(db, job_id, payload or AuditReviewAnalyzeRequest(), current_user=current_user)
     except AuditReviewServiceError as exc:
         return _service_error_response(exc)
 
@@ -329,10 +365,11 @@ async def audit_review_job_analyze(
 @router.post("/audit-review-jobs/{job_id}/generate-report", response_model=ApiResponse)
 async def audit_review_job_generate_report(
     job_id: uuid.UUID,
+    current_user: CurrentUser = Depends(require_permission("AUDIT_REPORT_GENERATE")),
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, object] | JSONResponse:
     try:
-        data = await generate_audit_review_report(db, job_id)
+        data = await generate_audit_review_report(db, job_id, current_user=current_user)
     except AuditReviewServiceError as exc:
         return _service_error_response(exc)
 
@@ -348,6 +385,7 @@ async def audit_review_job_records(
     job_id: uuid.UUID,
     include_raw: bool = Query(default=False),
     audit_trail_type: str | None = Query(default=None),
+    current_user: CurrentUser = Depends(require_permission("AUDIT_RECORD_VIEW")),
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, object] | JSONResponse:
     try:
@@ -369,6 +407,7 @@ async def audit_review_job_findings(
     check_code: str | None = Query(default=None),
     audit_trail_type: str | None = Query(default=None),
     limit: int = Query(default=100, ge=1, le=500),
+    current_user: CurrentUser = Depends(require_permission("AUDIT_FINDING_VIEW")),
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, object] | JSONResponse:
     try:
@@ -393,6 +432,7 @@ async def audit_review_job_findings(
 @router.get("/audit-review-jobs/{job_id}/scores", response_model=ApiResponse)
 async def audit_review_job_scores(
     job_id: uuid.UUID,
+    current_user: CurrentUser = Depends(require_permission("AUDIT_REVIEW_VIEW")),
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, object] | JSONResponse:
     try:
@@ -410,6 +450,7 @@ async def audit_review_job_scores(
 @router.get("/audit-review-reports/{report_id}", response_model=ApiResponse)
 async def audit_review_report_detail(
     report_id: uuid.UUID,
+    current_user: CurrentUser = Depends(require_permission("AUDIT_REPORT_VIEW")),
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, object] | JSONResponse:
     try:
@@ -428,10 +469,11 @@ async def audit_review_report_detail(
 async def audit_review_report_generate_ai_summary(
     report_id: uuid.UUID,
     payload: AuditReviewAiSummaryGenerateRequest,
+    current_user: CurrentUser = Depends(require_permission("AUDIT_REPORT_GENERATE")),
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, object] | JSONResponse:
     try:
-        data = await generate_audit_review_ai_summary(db, report_id, payload)
+        data = await generate_audit_review_ai_summary(db, report_id, payload, current_user=current_user)
     except AuditReviewServiceError as exc:
         return _service_error_response(exc)
 
@@ -445,6 +487,7 @@ async def audit_review_report_generate_ai_summary(
 @router.get("/audit-review-reports/{report_id}/ai-summary", response_model=ApiResponse)
 async def audit_review_report_ai_summary(
     report_id: uuid.UUID,
+    current_user: CurrentUser = Depends(require_permission("AUDIT_REPORT_VIEW")),
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, object] | JSONResponse:
     try:
@@ -462,6 +505,7 @@ async def audit_review_report_ai_summary(
 @router.delete("/audit-review-reports/{report_id}/ai-summary", response_model=ApiResponse)
 async def audit_review_report_clear_ai_summary(
     report_id: uuid.UUID,
+    current_user: CurrentUser = Depends(require_permission("AUDIT_REPORT_GENERATE")),
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, object] | JSONResponse:
     try:
@@ -480,10 +524,15 @@ async def audit_review_report_clear_ai_summary(
 async def audit_review_report_prepare_notifications(
     report_id: uuid.UUID,
     payload: PrepareNotificationsRequest,
+    current_user: CurrentUser = Depends(require_permission("NOTIFICATION_MANAGE")),
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, object] | JSONResponse:
     try:
-        data = await prepare_audit_review_notifications(db, report_id, payload)
+        data = await prepare_audit_review_notifications(
+            db,
+            report_id,
+            payload.model_copy(update={"requested_by": _current_user_actor_name(current_user)}),
+        )
     except AuditReviewServiceError as exc:
         return _service_error_response(exc)
 
@@ -497,6 +546,7 @@ async def audit_review_report_prepare_notifications(
 @router.get("/audit-review-reports/{report_id}/notifications", response_model=ApiResponse)
 async def audit_review_report_notifications(
     report_id: uuid.UUID,
+    current_user: CurrentUser = Depends(require_permission("NOTIFICATION_VIEW")),
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, object] | JSONResponse:
     try:
@@ -515,10 +565,15 @@ async def audit_review_report_notifications(
 async def audit_review_report_send_notifications(
     report_id: uuid.UUID,
     payload: SendNotificationRequest,
+    current_user: CurrentUser = Depends(require_permission("NOTIFICATION_MANAGE")),
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, object] | JSONResponse:
     try:
-        data = await send_audit_review_report_notifications(db, report_id, payload)
+        data = await send_audit_review_report_notifications(
+            db,
+            report_id,
+            payload.model_copy(update={"sent_by": _current_user_actor_name(current_user)}),
+        )
     except AuditReviewServiceError as exc:
         return _service_error_response(exc)
 
@@ -532,6 +587,7 @@ async def audit_review_report_send_notifications(
 @router.get("/audit-review-reports/{report_id}/download-pdf")
 async def audit_review_report_download_pdf(
     report_id: uuid.UUID,
+    current_user: CurrentUser = Depends(require_permission("REPORT_EXPORT")),
     db: AsyncSession = Depends(get_db),
 ):
     try:
@@ -549,6 +605,7 @@ async def audit_review_report_download_pdf(
 @router.get("/audit-review-reports/{report_id}/preview-html", response_class=HTMLResponse)
 async def audit_review_report_preview_html(
     report_id: uuid.UUID,
+    current_user: CurrentUser = Depends(require_permission("AUDIT_REPORT_VIEW")),
     db: AsyncSession = Depends(get_db),
 ):
     try:
@@ -563,10 +620,16 @@ async def audit_review_report_preview_html(
 async def audit_review_report_submit_review(
     report_id: uuid.UUID,
     payload: AuditReviewReportSubmitReviewRequest,
+    current_user: CurrentUser = Depends(require_permission("AUDIT_REPORT_SUBMIT")),
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, object] | JSONResponse:
     try:
-        data = await submit_audit_review_report_for_review(db, report_id, payload)
+        data = await submit_audit_review_report_for_review(
+            db,
+            report_id,
+            payload,
+            current_user=current_user,
+        )
     except AuditReviewServiceError as exc:
         return _service_error_response(exc)
 
@@ -581,10 +644,16 @@ async def audit_review_report_submit_review(
 async def audit_review_report_approve(
     report_id: uuid.UUID,
     payload: AuditReviewReportReviewDecisionRequest,
+    current_user: CurrentUser = Depends(require_permission("AUDIT_REPORT_APPROVE")),
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, object] | JSONResponse:
     try:
-        data = await approve_audit_review_report(db, report_id, payload)
+        data = await approve_audit_review_report(
+            db,
+            report_id,
+            payload,
+            current_user=current_user,
+        )
     except AuditReviewServiceError as exc:
         return _service_error_response(exc)
 
@@ -599,10 +668,16 @@ async def audit_review_report_approve(
 async def audit_review_report_reject(
     report_id: uuid.UUID,
     payload: AuditReviewReportReviewDecisionRequest,
+    current_user: CurrentUser = Depends(require_permission("AUDIT_REPORT_REJECT")),
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, object] | JSONResponse:
     try:
-        data = await reject_audit_review_report(db, report_id, payload)
+        data = await reject_audit_review_report(
+            db,
+            report_id,
+            payload,
+            current_user=current_user,
+        )
     except AuditReviewServiceError as exc:
         return _service_error_response(exc)
 
@@ -613,14 +688,43 @@ async def audit_review_report_reject(
     }
 
 
+@router.post("/audit-review-reports/{report_id}/request-changes", response_model=ApiResponse)
+async def audit_review_report_request_changes(
+    report_id: uuid.UUID,
+    payload: AuditReviewReportReviewDecisionRequest,
+    current_user: CurrentUser = Depends(require_permission("AUDIT_REPORT_REQUEST_CHANGES")),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, object] | JSONResponse:
+    try:
+        data = await request_changes_audit_review_report(
+            db,
+            report_id,
+            payload,
+            current_user=current_user,
+        )
+    except AuditReviewServiceError as exc:
+        return _service_error_response(exc)
+
+    return {
+        "success": True,
+        "message": "Audit review report changes requested successfully.",
+        "data": data,
+    }
+
+
 @router.post("/audit-review-notifications/{notification_id}/send", response_model=ApiResponse)
 async def audit_review_notification_send(
     notification_id: uuid.UUID,
     payload: SendNotificationRequest,
+    current_user: CurrentUser = Depends(require_permission("NOTIFICATION_MANAGE")),
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, object] | JSONResponse:
     try:
-        data = await send_audit_review_notification(db, notification_id, payload)
+        data = await send_audit_review_notification(
+            db,
+            notification_id,
+            payload.model_copy(update={"sent_by": _current_user_actor_name(current_user)}),
+        )
     except AuditReviewServiceError as exc:
         return _service_error_response(exc)
 
@@ -635,10 +739,15 @@ async def audit_review_notification_send(
 async def audit_review_notification_dismiss(
     notification_id: uuid.UUID,
     payload: DismissNotificationRequest,
+    current_user: CurrentUser = Depends(require_permission("NOTIFICATION_MANAGE")),
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, object] | JSONResponse:
     try:
-        data = await dismiss_audit_review_notification(db, notification_id, payload)
+        data = await dismiss_audit_review_notification(
+            db,
+            notification_id,
+            payload.model_copy(update={"dismissed_by": _current_user_actor_name(current_user)}),
+        )
     except AuditReviewServiceError as exc:
         return _service_error_response(exc)
 

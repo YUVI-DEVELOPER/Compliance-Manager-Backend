@@ -84,7 +84,6 @@ IGNORED_SECTION_HINTS = (
     "asset classification",
     "release context",
     "asset specifications summary",
-    "additional notes",
     "authoring notes",
 )
 REQUIREMENT_TEXT_HINTS = (

@@ -53,6 +53,8 @@ After an attempt, if the schedule was due, `next_run_dt` advances from the exist
 - WEEKLY: +7 days
 - MONTHLY: next month, same day where possible
 - QUARTERLY: +3 months
+- HALF_YEARLY: +6 months
+- ANNUAL: +12 months
 
 Timezone-aware datetimes are used. The default scheduler timezone is `Asia/Kolkata`.
 
@@ -82,6 +84,8 @@ Scheduler loop settings:
 AUDIT_REVIEW_SCHEDULER_ENABLED=true
 AUDIT_REVIEW_SCHEDULER_INTERVAL_SECONDS=60
 AUDIT_REVIEW_SCHEDULER_INITIAL_DELAY_SECONDS=10
+VEEVA_AUDIT_EXTRACTION_CHUNK_DAYS=14
+VEEVA_AUDIT_LOOKBACK_DAYS=30
 ```
 
 Recommended production assumptions:
@@ -90,6 +94,8 @@ Recommended production assumptions:
 - Increase `AUDIT_REVIEW_SCHEDULER_INTERVAL_SECONDS` if production should poll less often.
 - Protect the endpoint with the deployment's admin authentication layer.
 - Monitor FAILED schedule runs and backend logs.
+- Keep `VEEVA_AUDIT_EXTRACTION_CHUNK_DAYS` at or below the Vault range that reliably returns audit data; scheduled monthly, quarterly, half-yearly, and annual reviews are chunked and merged before checklist analysis.
+- Keep `VEEVA_AUDIT_LOOKBACK_DAYS` aligned to the target Vault audit endpoint's available lookback window. The extractor fails fast with a clear message when a requested period is older than this window; it does not clamp scheduled review periods.
 
 ## Known Limitations
 

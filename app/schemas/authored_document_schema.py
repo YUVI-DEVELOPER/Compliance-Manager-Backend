@@ -47,7 +47,6 @@ class AuthoredDocumentCreateFromTemplateRequest(BaseModel):
     title: str | None = Field(default=None, max_length=250)
     purpose_notes: str | None = None
     special_instructions: str | None = None
-    additional_notes: str | None = None
     source_document_url: str | None = None
     source_document_name: str | None = Field(default=None, max_length=250)
     source_document_relative_path: str | None = Field(default=None, max_length=1000)
@@ -78,7 +77,6 @@ class AuthoredDocumentCreateAiDraftRequest(BaseModel):
     title: str | None = Field(default=None, max_length=250)
     purpose_notes: str | None = None
     special_instructions: str | None = None
-    additional_notes: str | None = None
     source_document_url: str | None = None
     source_document_name: str | None = Field(default=None, max_length=250)
     source_document_relative_path: str | None = Field(default=None, max_length=1000)
@@ -120,7 +118,6 @@ class AuthoredDocumentAiRegenerateRequest(BaseModel):
     existing_content: str | None = None
     purpose_notes: str | None = None
     special_instructions: str | None = None
-    additional_notes: str | None = None
     modified_by: str | None = Field(default=None, max_length=150)
     operation: Literal["REGENERATE", "IMPROVE"] = "REGENERATE"
 

@@ -3,18 +3,22 @@ from collections import Counter
 from datetime import UTC, datetime
 from typing import Any
 
-from sqlalchemy import func, select
+from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
 from app.models.asset import Asset
+from app.models.app_user import AppUser
 from app.models.audit_review_finding import AuditReviewFinding
 from app.models.audit_review_job import AuditReviewJob
 from app.models.audit_review_report import AuditReviewReport
 from app.models.audit_review_score import AuditReviewScore
 from app.models.audit_trail_record import AuditTrailRecord
+from app.core.security import verify_password
+from app.schemas.auth_schema import CurrentUser
 from app.schemas.audit_review_schema import (
     AUDIT_REVIEW_REPORT_STATUS_APPROVED,
+    AUDIT_REVIEW_REPORT_STATUS_CHANGES_REQUESTED,
     AUDIT_REVIEW_REPORT_STATUS_DRAFT,
     AUDIT_REVIEW_REPORT_STATUS_REJECTED,
     AUDIT_REVIEW_REPORT_STATUS_SUPERSEDED,
@@ -36,12 +40,24 @@ from app.services.audit_review_metadata import (
 )
 from app.services.audit_review_scoring_service import OVERALL_CHECK_CODE
 from app.services.audit_review_service import AuditReviewNotFoundError, AuditReviewValidationError
+from app.services.audit_review_workflow_metadata import (
+    actor_user_uuid,
+    build_initial_workflow_metadata,
+    build_report_workflow_metadata,
+    get_audit_review_workflow_config,
+    report_origin_from_job,
+    update_decision_metadata,
+    update_submission_metadata,
+    uuid_or_none,
+)
+from app.services.rbac_service import record_audit_event
 
 
 REPORTABLE_STATUSES = {AUDIT_REVIEW_STATUS_ANALYZED, AUDIT_REVIEW_STATUS_REPORT_DRAFTED}
 REPORT_TITLE = "Veeva Audit Trail Periodic Review Report"
 FINDING_SEVERITY_ORDER = {"CRITICAL": 0, "HIGH": 1, "MEDIUM": 2, "LOW": 3}
 KEY_FINDINGS_LIMIT = 20
+SYSTEM_AUDIT_REVIEW_ACTOR = "audit-review-scheduler"
 
 RECOMMENDATIONS = [
     "Review HIGH severity findings before approval.",
@@ -82,6 +98,144 @@ def _safe_str(value: Any, fallback: str = "") -> str:
     return text or fallback
 
 
+def _actor_from_current_user(current_user: CurrentUser, action_label: str) -> dict[str, Any]:
+    email = _safe_str(current_user.email)
+    full_name = _safe_str(current_user.full_name)
+    display_name = full_name or email
+    if not display_name:
+        raise AuditReviewValidationError(f"Unable to resolve authenticated actor for {action_label}.")
+    return {
+        "actor_type": "USER",
+        "user_id": str(current_user.id),
+        "full_name": full_name or None,
+        "email": email or None,
+        "display_name": display_name,
+        "roles": list(current_user.roles or []),
+        "permissions": list(current_user.permissions or []),
+    }
+
+
+def _system_actor(display_name: str = SYSTEM_AUDIT_REVIEW_ACTOR) -> dict[str, Any]:
+    return {
+        "actor_type": "SYSTEM",
+        "user_id": None,
+        "full_name": display_name,
+        "email": None,
+        "display_name": display_name,
+        "roles": [],
+        "permissions": [],
+    }
+
+
+def _actor_label(actor: dict[str, Any]) -> str:
+    return _safe_str(actor.get("display_name")) or _safe_str(actor.get("email")) or SYSTEM_AUDIT_REVIEW_ACTOR
+
+
+def _actor_audit_id(actor: dict[str, Any]) -> str:
+    return _safe_str(actor.get("user_id")) or _actor_label(actor)
+
+
+def _actor_decision_fields(actor: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "actor": actor,
+        "actor_user_id": actor.get("user_id"),
+        "actor_full_name": actor.get("full_name"),
+        "actor_email": actor.get("email"),
+        "actor_roles": actor.get("roles") or [],
+        "actor_permissions": actor.get("permissions") or [],
+    }
+
+
+def _password_matches(password_hash: str | None, plain_password: str) -> bool:
+    if not password_hash:
+        return False
+    if password_hash.startswith("hashed::"):
+        return password_hash == f"hashed::{plain_password}"
+    try:
+        return verify_password(plain_password, password_hash)
+    except ValueError:
+        return False
+
+
+async def _verify_e_signature_credentials(
+    db: AsyncSession,
+    current_user: CurrentUser | None,
+    user_email: str,
+    plain_password: str,
+) -> None:
+    if current_user is None:
+        raise AuditReviewValidationError("Authenticated user is required for electronic signature.")
+
+    user = await db.get(AppUser, current_user.id)
+    if user is None:
+        raise AuditReviewValidationError("Unable to verify electronic signature user.")
+    if user.email.strip().lower() != user_email.strip().lower():
+        raise AuditReviewValidationError(
+            "Electronic signature email confirmation failed.",
+            data={"field": "e_signature.user_email"},
+        )
+    if not _password_matches(user.password_hash, plain_password):
+        raise AuditReviewValidationError(
+            "Electronic signature password confirmation failed.",
+            data={"field": "e_signature.current_password"},
+        )
+
+
+def _actor_role_label(actor: dict[str, Any]) -> str | None:
+    roles = actor.get("roles") or []
+    if not isinstance(roles, list):
+        return None
+    labels = [str(role).strip() for role in roles if str(role).strip()]
+    return ", ".join(labels) if labels else None
+
+
+def _build_e_signature_record(
+    *,
+    actor: dict[str, Any],
+    signed_at: datetime,
+    signature_meaning: str,
+    reviewer_comments: str,
+    report: AuditReviewReport,
+) -> dict[str, Any]:
+    signer_name = _actor_label(actor)
+    signed_at_text = _iso_datetime(signed_at)
+    return {
+        "signature_type": "FINAL_QA_APPROVAL",
+        "signature_name": signer_name,
+        "signature_title": _actor_role_label(actor),
+        "user_id": actor.get("user_id"),
+        "user_email": actor.get("email"),
+        "signature_time": signed_at_text,
+        "signature_meaning": signature_meaning,
+        "signature_verdict": "Approved",
+        "task_name": "Final QA Approval",
+        "workflow_name": "Audit Review Report Approval",
+        "workflow_step": "Approve Report",
+        "authentication_method": "Password re-entry during authenticated application session",
+        "reviewer_comments": reviewer_comments,
+        "report_id": str(report.report_id),
+        "report_version": report.report_version or get_audit_review_workflow_config().report_version,
+        "manifest_on_signature_page": True,
+        "signature_page_location": "END",
+    }
+
+
+def _authenticated_actor(current_user: CurrentUser | None, action_label: str) -> dict[str, Any]:
+    if current_user is None:
+        raise AuditReviewValidationError(f"Authenticated user is required for {action_label}.")
+    return _actor_from_current_user(current_user, action_label)
+
+
+def _report_generation_actor(job: AuditReviewJob, current_user: CurrentUser | None) -> dict[str, Any]:
+    if current_user is not None:
+        return _actor_from_current_user(current_user, "report generation")
+    period_basis = _safe_str(job.period_basis).upper()
+    trigger_mode = _safe_str(job.trigger_mode).upper()
+    if period_basis == "SCHEDULED" or trigger_mode.startswith("SCHEDULED"):
+        return _system_actor()
+    raise AuditReviewValidationError("Authenticated user is required for report generation.")
+
+
 def _safe_int(value: Any, fallback: int = 0) -> int:
     try:
         return int(value)
@@ -92,6 +246,59 @@ def _safe_int(value: Any, fallback: int = 0) -> int:
 def _markdown_cell(value: Any) -> str:
     text = _safe_str(value, "N/A")
     return text.replace("|", "\\|").replace("\r", " ").replace("\n", " ")
+
+
+def _job_run_actor(job: AuditReviewJob) -> dict[str, Any]:
+    actor_sources = [
+        (job.analysis_summary_json or {}).get("analyzed_actor"),
+        (job.extraction_summary_json or {}).get("extracted_actor"),
+        (job.input_snapshot_json or {}).get("requested_actor"),
+    ]
+    for actor in actor_sources:
+        if isinstance(actor, dict) and actor:
+            return actor
+    return {}
+
+
+def _actor_display_name_for_report(actor: dict[str, Any], fallback: str | None = None) -> str:
+    actor_type = _safe_str(actor.get("actor_type")).upper()
+    name = (
+        _safe_str(actor.get("display_name"))
+        or _safe_str(actor.get("full_name"))
+        or _safe_str(actor.get("name"))
+        or _safe_str(actor.get("email"))
+        or _safe_str(fallback)
+    )
+    if actor_type == "SYSTEM" or name == SYSTEM_AUDIT_REVIEW_ACTOR:
+        return "System Scheduler"
+    return name or "N/A"
+
+
+def _actor_roles_for_report(actor: dict[str, Any]) -> str:
+    actor_type = _safe_str(actor.get("actor_type")).upper()
+    if actor_type == "SYSTEM":
+        return "SYSTEM"
+    roles = actor.get("roles")
+    if not isinstance(roles, list):
+        roles = actor.get("actor_roles")
+    if not isinstance(roles, list):
+        return ""
+    return ", ".join(_safe_str(role) for role in roles if _safe_str(role))
+
+
+def _actor_role_name_for_report(actor: dict[str, Any], fallback: str | None = None) -> str:
+    name = _actor_display_name_for_report(actor, fallback)
+    roles = _actor_roles_for_report(actor)
+    if roles and name:
+        return f"{roles} - {name}"
+    return name or roles or "N/A"
+
+
+def _actor_user_id_for_report(actor: dict[str, Any]) -> str:
+    actor_type = _safe_str(actor.get("actor_type")).upper()
+    if actor_type == "SYSTEM":
+        return "SYSTEM"
+    return _safe_str(actor.get("user_id") or actor.get("actor_user_id"), "N/A")
 
 
 def _job_selected_types(job: AuditReviewJob) -> list[str]:
@@ -171,6 +378,7 @@ def _append_approval_history(
 
 def _set_report_summary_status(report: AuditReviewReport, status_value: str, changed_at: datetime) -> None:
     summary = dict(report.report_summary_json or {})
+    workflow_metadata = build_report_workflow_metadata(report)
     summary["status"] = status_value
     summary["approval_status"] = status_value
     summary["status_changed_at"] = _iso_datetime(changed_at)
@@ -179,6 +387,16 @@ def _set_report_summary_status(report: AuditReviewReport, status_value: str, cha
     summary["reviewed_by"] = report.reviewed_by
     summary["reviewed_dt"] = _iso_datetime(report.reviewed_dt)
     summary["reviewer_comments"] = report.reviewer_comments
+    summary["decision_status"] = workflow_metadata.get("decision_status")
+    summary["decision_by"] = workflow_metadata.get("decision_by_name")
+    summary["decision_at"] = workflow_metadata.get("decision_at")
+    summary["is_e_signed"] = bool(report.is_e_signed)
+    summary["e_signed_at"] = _iso_datetime(report.e_signed_at)
+    summary["is_locked"] = bool(report.is_locked)
+    summary["locked_at"] = _iso_datetime(report.locked_at)
+    summary["final_pdf_path"] = report.final_pdf_path
+    summary["final_pdf_hash"] = report.final_pdf_hash
+    summary["report_version"] = report.report_version
     report.report_summary_json = summary
 
 
@@ -338,6 +556,74 @@ def _report_summary(
     }
 
 
+def _report_metadata_response_fields(report: AuditReviewReport, job: AuditReviewJob | None = None) -> dict[str, Any]:
+    workflow_metadata = build_report_workflow_metadata(report, job)
+    return {
+        "review_type": report.review_type or workflow_metadata.get("review_type"),
+        "trigger_source": report.trigger_source or workflow_metadata.get("trigger_source"),
+        "schedule_id": report.schedule_id or uuid_or_none(workflow_metadata.get("schedule_id")),
+        "schedule_run_id": report.schedule_run_id or uuid_or_none(workflow_metadata.get("schedule_run_id")),
+        "workflow_metadata_json": report.workflow_metadata_json,
+        "workflow_metadata": workflow_metadata,
+        "is_e_signed": bool(report.is_e_signed),
+        "e_signed_at": report.e_signed_at,
+        "e_signed_by_user_id": report.e_signed_by_user_id,
+        "is_locked": bool(report.is_locked),
+        "locked_at": report.locked_at,
+        "locked_by_user_id": report.locked_by_user_id,
+        "final_pdf_path": report.final_pdf_path,
+        "final_pdf_hash": report.final_pdf_hash,
+        "report_version": report.report_version or workflow_metadata.get("report_version"),
+    }
+
+
+def _existing_generation_actor(report: AuditReviewReport, fallback_actor: dict[str, Any]) -> dict[str, Any]:
+    summary = report.report_summary_json or {}
+    if isinstance(summary.get("generated_actor"), dict):
+        return summary["generated_actor"]
+    report_json = report.report_payload_json or {}
+    workflow = report_json.get("workflow") if isinstance(report_json.get("workflow"), dict) else {}
+    draft_generation = workflow.get("draft_generation") if isinstance(workflow.get("draft_generation"), dict) else {}
+    if isinstance(draft_generation.get("actor"), dict):
+        return draft_generation["actor"]
+    return fallback_actor
+
+
+def _ensure_report_workflow_metadata(
+    report: AuditReviewReport,
+    job: AuditReviewJob,
+    *,
+    fallback_actor: dict[str, Any],
+    fallback_at: datetime,
+) -> None:
+    origin = report_origin_from_job(job)
+    workflow_config = get_audit_review_workflow_config()
+    if report.review_type is None:
+        report.review_type = origin["review_type"]
+    if report.trigger_source is None:
+        report.trigger_source = origin["trigger_source"]
+    if report.schedule_id is None:
+        report.schedule_id = origin["schedule_id"]
+    if report.schedule_run_id is None:
+        report.schedule_run_id = origin["schedule_run_id"]
+    if report.report_version is None:
+        report.report_version = workflow_config.report_version
+    if report.is_e_signed is None:
+        report.is_e_signed = False
+    if report.is_locked is None:
+        report.is_locked = False
+    if report.workflow_metadata_json is None:
+        generated_at = report.created_dt or fallback_at
+        generation_actor = _existing_generation_actor(report, fallback_actor)
+        report.workflow_metadata_json = build_initial_workflow_metadata(
+            job,
+            draft_generated_actor=generation_actor,
+            draft_generated_at=generated_at,
+            triggered_actor=fallback_actor if origin["review_type"] == "ADHOC" else None,
+            report_version=report.report_version,
+        )
+
+
 def _build_report_json(
     job: AuditReviewJob,
     *,
@@ -351,6 +637,7 @@ def _build_report_json(
     finding_summary = _severity_counts(findings)
     selected_types = _job_selected_types(job)
     review_scope = _job_scope(job)
+    run_actor = _job_run_actor(job)
     analysis_summary = job.analysis_summary_json or {}
     audit_type_scores = [
         score.scoring_summary_json or {}
@@ -404,6 +691,8 @@ def _build_report_json(
             "veeva_app_name": job.veeva_app_name,
         },
         "execution_summary": {
+            "run_by_name": _actor_role_name_for_report(run_actor, job.modified_by or job.requested_by),
+            "run_by_user_id": _actor_user_id_for_report(run_actor),
             "total_records_reviewed": total_records_reviewed,
             "records_by_audit_type": records_by_type,
             "extraction_coverage_by_audit_type": _coverage_by_type(job),
@@ -449,11 +738,16 @@ def _build_report_markdown(report_json: dict[str, Any], job: AuditReviewJob) -> 
     asset = report_json["asset"]
     scope = report_json["review_scope"]
     execution = report_json["execution_summary"]
+    run_actor = _job_run_actor(job)
+    run_by_name = _actor_role_name_for_report(run_actor, job.modified_by or job.requested_by)
+    run_by_user_id = _actor_user_id_for_report(run_actor)
 
     lines = [
         f"# {REPORT_TITLE}",
         "",
         "## 1. Executive Summary",
+        f"- Audit Review Run By: {run_by_name}",
+        f"- Audit Runner User ID: {run_by_user_id}",
         f"- Asset: {_safe_str(asset.get('asset_name'), 'N/A')} ({_safe_str(asset.get('asset_id'), 'N/A')})",
         f"- Review Period: {_safe_str(scope.get('review_start_dt'), 'N/A')} to {_safe_str(scope.get('review_end_dt'), 'N/A')}",
         f"- Review Scope: {_safe_str(scope.get('review_scope'), 'N/A')}",
@@ -619,6 +913,7 @@ def _build_report_markdown(report_json: dict[str, Any], job: AuditReviewJob) -> 
 
 def _build_generate_response(report: AuditReviewReport) -> AuditReviewReportGenerateResponse:
     summary = report.report_summary_json or {}
+    metadata_fields = _report_metadata_response_fields(report)
     return AuditReviewReportGenerateResponse(
         report_id=report.report_id,
         job_id=report.job_id,
@@ -627,6 +922,7 @@ def _build_generate_response(report: AuditReviewReport) -> AuditReviewReportGene
         overall_score=_safe_int(summary.get("overall_score"), 0),
         rating=_safe_str(summary.get("rating"), "CRITICAL_RISK"),
         report_summary=summary,
+        **metadata_fields,
         submitted_by=report.submitted_by,
         submitted_dt=report.submitted_dt,
         reviewed_by=report.reviewed_by,
@@ -638,6 +934,7 @@ def _build_generate_response(report: AuditReviewReport) -> AuditReviewReportGene
 
 def _build_detail_response(report: AuditReviewReport) -> AuditReviewReportDetailResponse:
     summary = report.report_summary_json or {}
+    metadata_fields = _report_metadata_response_fields(report, report.job if "job" in report.__dict__ else None)
     return AuditReviewReportDetailResponse(
         report_id=report.report_id,
         job_id=report.job_id,
@@ -648,6 +945,7 @@ def _build_detail_response(report: AuditReviewReport) -> AuditReviewReportDetail
         report_summary=summary,
         report_json=report.report_payload_json or {},
         report_markdown=report.report_markdown or "",
+        **metadata_fields,
         submitted_by=report.submitted_by,
         submitted_dt=report.submitted_dt,
         reviewed_by=report.reviewed_by,
@@ -661,6 +959,7 @@ def _build_detail_response(report: AuditReviewReport) -> AuditReviewReportDetail
 
 def _build_list_item(report: AuditReviewReport) -> AuditReviewReportListItem:
     summary = report.report_summary_json or {}
+    metadata_fields = _report_metadata_response_fields(report)
     return AuditReviewReportListItem(
         report_id=report.report_id,
         job_id=report.job_id,
@@ -669,6 +968,7 @@ def _build_list_item(report: AuditReviewReport) -> AuditReviewReportListItem:
         overall_score=_safe_int(summary.get("overall_score"), None),
         rating=summary.get("rating"),
         report_summary=summary,
+        **metadata_fields,
         submitted_by=report.submitted_by,
         submitted_dt=report.submitted_dt,
         reviewed_by=report.reviewed_by,
@@ -683,6 +983,8 @@ def _build_list_item(report: AuditReviewReport) -> AuditReviewReportListItem:
 async def generate_audit_review_report(
     db: AsyncSession,
     job_id: uuid.UUID,
+    *,
+    current_user: CurrentUser | None = None,
 ) -> AuditReviewReportGenerateResponse:
     job = await _require_job(db, job_id)
     if job.status not in REPORTABLE_STATUSES:
@@ -694,7 +996,10 @@ async def generate_audit_review_report(
     approved_report_result = await db.execute(
         select(AuditReviewReport.report_id).where(
             AuditReviewReport.job_id == job.job_id,
-            AuditReviewReport.report_status == AUDIT_REVIEW_REPORT_STATUS_APPROVED,
+            or_(
+                AuditReviewReport.report_status == AUDIT_REVIEW_REPORT_STATUS_APPROVED,
+                AuditReviewReport.is_locked.is_(True),
+            ),
         )
     )
     approved_report_id = approved_report_result.scalars().first()
@@ -714,11 +1019,16 @@ async def generate_audit_review_report(
         )
 
     overall_score, rating = _overall_score_and_rating(job, scores)
+    generation_actor = _report_generation_actor(job, current_user)
+    generation_actor_label = _actor_label(generation_actor)
+    origin = report_origin_from_job(job)
+    workflow_config = get_audit_review_workflow_config()
 
     started_at = _utc_now()
     job.status = AUDIT_REVIEW_STATUS_REPORT_GENERATING
     job.error_message = None
     job.modified_dt = started_at
+    job.modified_by = generation_actor_label
     await db.commit()
 
     report_json = _build_report_json(
@@ -729,9 +1039,35 @@ async def generate_audit_review_report(
         overall_score=overall_score,
         rating=rating,
     )
+    workflow = dict(report_json.get("workflow") or {})
+    workflow["draft_generation"] = {
+        "generated_by": generation_actor_label,
+        "generated_at": _iso_datetime(started_at),
+        **_actor_decision_fields(generation_actor),
+    }
+    report_json["workflow"] = workflow
     report_markdown = _build_report_markdown(report_json, job)
     generated_at = _utc_now()
+    workflow_metadata = build_initial_workflow_metadata(
+        job,
+        draft_generated_actor=generation_actor,
+        draft_generated_at=generated_at,
+        triggered_actor=generation_actor if origin["review_type"] == "ADHOC" else None,
+        report_version=workflow_config.report_version,
+    )
     report_summary = _report_summary(report_json, generated_at=generated_at)
+    report_summary["generated_by"] = generation_actor_label
+    report_summary["generated_by_user_id"] = generation_actor.get("user_id")
+    report_summary["generated_by_email"] = generation_actor.get("email")
+    report_summary["generated_actor"] = generation_actor
+    report_summary["review_type"] = origin["review_type"]
+    report_summary["trigger_source"] = origin["trigger_source"]
+    report_summary["schedule_id"] = str(origin["schedule_id"]) if origin["schedule_id"] else None
+    report_summary["schedule_run_id"] = str(origin["schedule_run_id"]) if origin["schedule_run_id"] else None
+    report_summary["draft_generated_at"] = _iso_datetime(generated_at)
+    report_summary["is_e_signed"] = False
+    report_summary["is_locked"] = False
+    report_summary["report_version"] = workflow_config.report_version
 
     existing_drafts_result = await db.execute(
         select(AuditReviewReport).where(
@@ -746,7 +1082,7 @@ async def generate_audit_review_report(
         superseded_summary["superseded_at"] = _iso_datetime(generated_at)
         existing_draft.report_status = AUDIT_REVIEW_REPORT_STATUS_SUPERSEDED
         existing_draft.report_summary_json = superseded_summary
-        existing_draft.modified_by = job.requested_by
+        existing_draft.modified_by = generation_actor_label
         existing_draft.modified_dt = generated_at
 
     report = AuditReviewReport(
@@ -757,9 +1093,17 @@ async def generate_audit_review_report(
         report_payload_json=report_json,
         report_markdown=report_markdown,
         file_path=None,
-        created_by=job.requested_by,
+        review_type=origin["review_type"],
+        trigger_source=origin["trigger_source"],
+        schedule_id=origin["schedule_id"],
+        schedule_run_id=origin["schedule_run_id"],
+        workflow_metadata_json=workflow_metadata,
+        is_e_signed=False,
+        is_locked=False,
+        report_version=workflow_config.report_version,
+        created_by=generation_actor_label,
         created_dt=generated_at,
-        modified_by=job.requested_by,
+        modified_by=generation_actor_label,
         modified_dt=generated_at,
     )
     db.add(report)
@@ -769,7 +1113,7 @@ async def generate_audit_review_report(
     job.error_message = None
     job.completed_at = generated_at
     job.modified_dt = generated_at
-    job.modified_by = job.requested_by
+    job.modified_by = generation_actor_label
     await db.commit()
 
     return _build_generate_response(report)
@@ -787,36 +1131,93 @@ async def submit_audit_review_report_for_review(
     db: AsyncSession,
     report_id: uuid.UUID,
     payload: AuditReviewReportSubmitReviewRequest,
+    *,
+    current_user: CurrentUser | None = None,
 ) -> AuditReviewReportListItem:
     report = await _require_report(db, report_id)
-    if report.report_status != AUDIT_REVIEW_REPORT_STATUS_DRAFT:
+    if report.report_status not in {
+        AUDIT_REVIEW_REPORT_STATUS_DRAFT,
+        AUDIT_REVIEW_REPORT_STATUS_CHANGES_REQUESTED,
+    }:
         raise AuditReviewValidationError(
-            "Only DRAFT audit review reports can be submitted for QA review.",
+            "Only DRAFT or CHANGES_REQUESTED audit review reports can be submitted for QA review.",
             data={"report_id": str(report.report_id), "status": report.report_status},
         )
 
     job = await _require_job(db, report.job_id)
     submitted_at = _utc_now()
+    old_status = report.report_status
+    is_resubmission = old_status == AUDIT_REVIEW_REPORT_STATUS_CHANGES_REQUESTED
+    actor = _authenticated_actor(current_user, "report resubmission" if is_resubmission else "report submission")
+    submitted_by = _actor_label(actor)
+    _ensure_report_workflow_metadata(report, job, fallback_actor=actor, fallback_at=submitted_at)
     decision_entry = {
-        "action": "SUBMITTED_FOR_REVIEW",
-        "submitted_by": payload.submitted_by,
+        "action": "RESUBMITTED_FOR_REVIEW" if is_resubmission else "SUBMITTED_FOR_REVIEW",
+        **_actor_decision_fields(actor),
+        "submitted_by": submitted_by,
+        "submitted_by_user_id": actor.get("user_id"),
+        "submitted_by_email": actor.get("email"),
         "submitted_dt": _iso_datetime(submitted_at),
         "submission_notes": payload.submission_notes,
+        "previous_status": old_status,
     }
     decision = _append_approval_history(report.approval_decision_json, decision_entry)
     decision["submission"] = decision_entry
+    decision.pop("decision", None)
+    workflow_metadata = update_submission_metadata(
+        report.workflow_metadata_json,
+        submitted_actor=actor,
+        submitted_at=submitted_at,
+        submission_notes=payload.submission_notes,
+    )
+    workflow_metadata.pop("review", None)
+    workflow_metadata.pop("decision", None)
+    workflow_metadata["e_signature"] = {
+        "is_e_signed": False,
+        "e_signed_at": None,
+        "e_signed_by": None,
+        "signature_meaning": None,
+        "authentication_method": None,
+        "signature_status": "NOT_SIGNED",
+    }
+    workflow_metadata["lock"] = {
+        "is_locked": False,
+        "locked_at": None,
+        "locked_by": None,
+    }
 
     report.report_status = AUDIT_REVIEW_REPORT_STATUS_UNDER_REVIEW
-    report.submitted_by = payload.submitted_by
+    report.submitted_by = submitted_by
     report.submitted_dt = submitted_at
     report.reviewed_by = None
     report.reviewed_dt = None
     report.reviewer_comments = None
     report.approval_decision_json = decision
-    report.modified_by = payload.submitted_by
+    report.workflow_metadata_json = workflow_metadata
+    report.is_e_signed = False
+    report.e_signed_at = None
+    report.e_signed_by_user_id = None
+    report.is_locked = False
+    report.locked_at = None
+    report.locked_by_user_id = None
+    report.modified_by = submitted_by
     report.modified_dt = submitted_at
     _set_report_summary_status(report, AUDIT_REVIEW_REPORT_STATUS_UNDER_REVIEW, submitted_at)
     await _sync_job_report_summary_if_latest(db, job, report)
+    await record_audit_event(
+        db,
+        table_name="audit_review_report",
+        operation_type="UPDATE",
+        record_pk={"report_id": str(report.report_id)},
+        old_data={"report_status": old_status},
+        new_data={
+            "action": "RESUBMITTED_FOR_REVIEW" if is_resubmission else "SUBMITTED_FOR_REVIEW",
+            "report_status": AUDIT_REVIEW_REPORT_STATUS_UNDER_REVIEW,
+            **_actor_decision_fields(actor),
+            "comments": payload.submission_notes,
+        },
+        changed_by=_actor_audit_id(actor),
+    )
     await db.commit()
 
     return _build_list_item(report)
@@ -826,6 +1227,8 @@ async def approve_audit_review_report(
     db: AsyncSession,
     report_id: uuid.UUID,
     payload: AuditReviewReportReviewDecisionRequest,
+    *,
+    current_user: CurrentUser | None = None,
 ) -> AuditReviewReportListItem:
     report = await _require_report(db, report_id)
     if report.report_status != AUDIT_REVIEW_REPORT_STATUS_UNDER_REVIEW:
@@ -836,24 +1239,124 @@ async def approve_audit_review_report(
 
     job = await _require_job(db, report.job_id)
     reviewed_at = _utc_now()
+    actor = _authenticated_actor(current_user, "report approval")
+    reviewed_by = _actor_label(actor)
+    _ensure_report_workflow_metadata(report, job, fallback_actor=actor, fallback_at=reviewed_at)
+    workflow_config = get_audit_review_workflow_config()
+    if payload.e_signature is None:
+        raise AuditReviewValidationError(
+            "Electronic signature confirmation is required before approving the audit review report.",
+            data={"field": "e_signature"},
+        )
+    if not payload.e_signature.confirmed:
+        raise AuditReviewValidationError(
+            "Electronic signature acknowledgement is required before approving the audit review report.",
+            data={"field": "e_signature.confirmed"},
+        )
+    await _verify_e_signature_credentials(
+        db,
+        current_user,
+        payload.e_signature.user_email,
+        payload.e_signature.current_password,
+    )
+    signature_meaning = payload.e_signature.signature_meaning
+    signature_record = _build_e_signature_record(
+        actor=actor,
+        signed_at=reviewed_at,
+        signature_meaning=signature_meaning,
+        reviewer_comments=payload.reviewer_comments,
+        report=report,
+    )
+    actor_user_id = actor_user_uuid(actor)
+    old_status = report.report_status
     decision_entry = {
         "action": "APPROVED",
-        "reviewed_by": payload.reviewed_by,
+        "decision_status": AUDIT_REVIEW_REPORT_STATUS_APPROVED,
+        **_actor_decision_fields(actor),
+        "reviewed_by": reviewed_by,
+        "approved_by": reviewed_by,
+        "approved_by_user_id": actor.get("user_id"),
+        "approved_by_email": actor.get("email"),
         "reviewed_dt": _iso_datetime(reviewed_at),
+        "approved_dt": _iso_datetime(reviewed_at),
+        "decision_at": _iso_datetime(reviewed_at),
         "reviewer_comments": payload.reviewer_comments,
+        "e_signature": {
+            "is_e_signed": True,
+            "e_signed_at": _iso_datetime(reviewed_at),
+            "e_signed_by_user_id": actor.get("user_id"),
+            "e_signed_by_name": reviewed_by,
+            "e_signed_by_email": actor.get("email"),
+            "e_signed_by_roles": actor.get("roles") or [],
+            "signature_meaning": signature_meaning,
+            "authentication_method": signature_record["authentication_method"],
+            "signature_status": "SIGNED",
+            "signature_records": [signature_record],
+        },
+        "lock": {
+            "is_locked": True,
+            "locked_at": _iso_datetime(reviewed_at),
+            "locked_by_user_id": actor.get("user_id"),
+            "locked_by_name": reviewed_by,
+            "locked_by_email": actor.get("email"),
+        },
     }
     decision = _append_approval_history(report.approval_decision_json, decision_entry)
     decision["decision"] = decision_entry
+    workflow_metadata = update_decision_metadata(
+        report.workflow_metadata_json,
+        decision_status=AUDIT_REVIEW_REPORT_STATUS_APPROVED,
+        decision_actor=actor,
+        decision_at=reviewed_at,
+        decision_comments=payload.reviewer_comments,
+        e_signed=True,
+        locked=True,
+    )
+    workflow_metadata["e_signature"].update(
+        {
+            "signature_meaning": signature_meaning,
+            "authentication_method": signature_record["authentication_method"],
+            "signature_records": [signature_record],
+        }
+    )
+    workflow_metadata["signature_manifestation"] = {
+        "template_name": "Audit Review Final QA Signature Page",
+        "location": "END",
+        "generated_from": "approval_workflow",
+        "signature_count": 1,
+    }
 
     report.report_status = AUDIT_REVIEW_REPORT_STATUS_APPROVED
-    report.reviewed_by = payload.reviewed_by
+    report.reviewed_by = reviewed_by
     report.reviewed_dt = reviewed_at
     report.reviewer_comments = payload.reviewer_comments
     report.approval_decision_json = decision
-    report.modified_by = payload.reviewed_by
+    report.workflow_metadata_json = workflow_metadata
+    report.is_e_signed = True
+    report.e_signed_at = reviewed_at
+    report.e_signed_by_user_id = actor_user_id
+    report.is_locked = True
+    report.locked_at = reviewed_at
+    report.locked_by_user_id = actor_user_id
+    report.report_version = report.report_version or workflow_config.report_version
+    report.modified_by = reviewed_by
     report.modified_dt = reviewed_at
     _set_report_summary_status(report, AUDIT_REVIEW_REPORT_STATUS_APPROVED, reviewed_at)
     await _sync_job_report_summary_if_latest(db, job, report)
+    await record_audit_event(
+        db,
+        table_name="audit_review_report",
+        operation_type="UPDATE",
+        record_pk={"report_id": str(report.report_id)},
+        old_data={"report_status": old_status},
+        new_data={
+            "action": "APPROVED",
+            "report_status": AUDIT_REVIEW_REPORT_STATUS_APPROVED,
+            **_actor_decision_fields(actor),
+            "comments": payload.reviewer_comments,
+        },
+        changed_by=_actor_audit_id(actor),
+    )
     await db.commit()
 
     return _build_list_item(report)
@@ -863,6 +1366,8 @@ async def reject_audit_review_report(
     db: AsyncSession,
     report_id: uuid.UUID,
     payload: AuditReviewReportReviewDecisionRequest,
+    *,
+    current_user: CurrentUser | None = None,
 ) -> AuditReviewReportListItem:
     report = await _require_report(db, report_id)
     if report.report_status != AUDIT_REVIEW_REPORT_STATUS_UNDER_REVIEW:
@@ -873,24 +1378,145 @@ async def reject_audit_review_report(
 
     job = await _require_job(db, report.job_id)
     reviewed_at = _utc_now()
+    actor = _authenticated_actor(current_user, "report rejection")
+    reviewed_by = _actor_label(actor)
+    _ensure_report_workflow_metadata(report, job, fallback_actor=actor, fallback_at=reviewed_at)
+    old_status = report.report_status
     decision_entry = {
         "action": "REJECTED",
-        "reviewed_by": payload.reviewed_by,
+        "decision_status": AUDIT_REVIEW_REPORT_STATUS_REJECTED,
+        **_actor_decision_fields(actor),
+        "reviewed_by": reviewed_by,
+        "rejected_by": reviewed_by,
+        "rejected_by_user_id": actor.get("user_id"),
+        "rejected_by_email": actor.get("email"),
         "reviewed_dt": _iso_datetime(reviewed_at),
+        "rejected_dt": _iso_datetime(reviewed_at),
+        "decision_at": _iso_datetime(reviewed_at),
         "reviewer_comments": payload.reviewer_comments,
     }
     decision = _append_approval_history(report.approval_decision_json, decision_entry)
     decision["decision"] = decision_entry
+    workflow_metadata = update_decision_metadata(
+        report.workflow_metadata_json,
+        decision_status=AUDIT_REVIEW_REPORT_STATUS_REJECTED,
+        decision_actor=actor,
+        decision_at=reviewed_at,
+        decision_comments=payload.reviewer_comments,
+        e_signed=False,
+        locked=False,
+    )
 
     report.report_status = AUDIT_REVIEW_REPORT_STATUS_REJECTED
-    report.reviewed_by = payload.reviewed_by
+    report.reviewed_by = reviewed_by
     report.reviewed_dt = reviewed_at
     report.reviewer_comments = payload.reviewer_comments
     report.approval_decision_json = decision
-    report.modified_by = payload.reviewed_by
+    report.workflow_metadata_json = workflow_metadata
+    report.is_e_signed = False
+    report.e_signed_at = None
+    report.e_signed_by_user_id = None
+    report.is_locked = False
+    report.locked_at = None
+    report.locked_by_user_id = None
+    report.modified_by = reviewed_by
     report.modified_dt = reviewed_at
     _set_report_summary_status(report, AUDIT_REVIEW_REPORT_STATUS_REJECTED, reviewed_at)
     await _sync_job_report_summary_if_latest(db, job, report)
+    await record_audit_event(
+        db,
+        table_name="audit_review_report",
+        operation_type="UPDATE",
+        record_pk={"report_id": str(report.report_id)},
+        old_data={"report_status": old_status},
+        new_data={
+            "action": "REJECTED",
+            "report_status": AUDIT_REVIEW_REPORT_STATUS_REJECTED,
+            **_actor_decision_fields(actor),
+            "comments": payload.reviewer_comments,
+        },
+        changed_by=_actor_audit_id(actor),
+    )
+    await db.commit()
+
+    return _build_list_item(report)
+
+
+async def request_changes_audit_review_report(
+    db: AsyncSession,
+    report_id: uuid.UUID,
+    payload: AuditReviewReportReviewDecisionRequest,
+    *,
+    current_user: CurrentUser | None = None,
+) -> AuditReviewReportListItem:
+    report = await _require_report(db, report_id)
+    if report.report_status != AUDIT_REVIEW_REPORT_STATUS_UNDER_REVIEW:
+        raise AuditReviewValidationError(
+            "Only UNDER_REVIEW audit review reports can have changes requested.",
+            data={"report_id": str(report.report_id), "status": report.report_status},
+        )
+
+    job = await _require_job(db, report.job_id)
+    reviewed_at = _utc_now()
+    actor = _authenticated_actor(current_user, "change request")
+    reviewed_by = _actor_label(actor)
+    _ensure_report_workflow_metadata(report, job, fallback_actor=actor, fallback_at=reviewed_at)
+    old_status = report.report_status
+    decision_entry = {
+        "action": "CHANGES_REQUESTED",
+        "decision_status": AUDIT_REVIEW_REPORT_STATUS_CHANGES_REQUESTED,
+        **_actor_decision_fields(actor),
+        "reviewed_by": reviewed_by,
+        "requested_changes_by": reviewed_by,
+        "requested_changes_by_user_id": actor.get("user_id"),
+        "requested_changes_by_email": actor.get("email"),
+        "reviewed_dt": _iso_datetime(reviewed_at),
+        "requested_changes_dt": _iso_datetime(reviewed_at),
+        "decision_at": _iso_datetime(reviewed_at),
+        "reviewer_comments": payload.reviewer_comments,
+    }
+    decision = _append_approval_history(report.approval_decision_json, decision_entry)
+    decision["decision"] = decision_entry
+    workflow_metadata = update_decision_metadata(
+        report.workflow_metadata_json,
+        decision_status=AUDIT_REVIEW_REPORT_STATUS_CHANGES_REQUESTED,
+        decision_actor=actor,
+        decision_at=reviewed_at,
+        decision_comments=payload.reviewer_comments,
+        e_signed=False,
+        locked=False,
+    )
+
+    report.report_status = AUDIT_REVIEW_REPORT_STATUS_CHANGES_REQUESTED
+    report.reviewed_by = reviewed_by
+    report.reviewed_dt = reviewed_at
+    report.reviewer_comments = payload.reviewer_comments
+    report.approval_decision_json = decision
+    report.workflow_metadata_json = workflow_metadata
+    report.is_e_signed = False
+    report.e_signed_at = None
+    report.e_signed_by_user_id = None
+    report.is_locked = False
+    report.locked_at = None
+    report.locked_by_user_id = None
+    report.modified_by = reviewed_by
+    report.modified_dt = reviewed_at
+    _set_report_summary_status(report, AUDIT_REVIEW_REPORT_STATUS_CHANGES_REQUESTED, reviewed_at)
+    await _sync_job_report_summary_if_latest(db, job, report)
+    await record_audit_event(
+        db,
+        table_name="audit_review_report",
+        operation_type="UPDATE",
+        record_pk={"report_id": str(report.report_id)},
+        old_data={"report_status": old_status},
+        new_data={
+            "action": "CHANGES_REQUESTED",
+            "report_status": AUDIT_REVIEW_REPORT_STATUS_CHANGES_REQUESTED,
+            **_actor_decision_fields(actor),
+            "comments": payload.reviewer_comments,
+        },
+        changed_by=_actor_audit_id(actor),
+    )
     await db.commit()
 
     return _build_list_item(report)

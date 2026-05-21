@@ -20,10 +20,22 @@ AUDIT_REVIEW_REPORT_STATUS_DRAFT = "DRAFT"
 AUDIT_REVIEW_REPORT_STATUS_UNDER_REVIEW = "UNDER_REVIEW"
 AUDIT_REVIEW_REPORT_STATUS_APPROVED = "APPROVED"
 AUDIT_REVIEW_REPORT_STATUS_REJECTED = "REJECTED"
+AUDIT_REVIEW_REPORT_STATUS_CHANGES_REQUESTED = "CHANGES_REQUESTED"
 AUDIT_REVIEW_REPORT_STATUS_SUPERSEDED = "SUPERSEDED"
 DEFAULT_AUDIT_TRAIL_TYPE = "login_audit_trail"
 DEFAULT_REVIEW_SCOPE = "LOGIN_ONLY"
-AUDIT_REVIEW_SCHEDULE_FREQUENCIES = {"DAILY", "WEEKLY", "MONTHLY", "QUARTERLY"}
+AUDIT_REVIEW_SCHEDULE_FREQUENCIES = {"DAILY", "WEEKLY", "MONTHLY", "QUARTERLY", "HALF_YEARLY", "ANNUAL"}
+AUDIT_REVIEW_SCHEDULE_END_CONDITIONS = {"NO_END_DATE", "END_ON_DATE", "END_AFTER_RUNS"}
+AUDIT_REVIEW_RETRIEVAL_MODES = {"AUTO", "SINCE_LAST_SUCCESSFUL", "CUSTOM"}
+AUDIT_REVIEW_SCHEDULE_CYCLE_TYPES = {
+    "CALENDAR_QUARTER",
+    "CUSTOM_QUARTER_CYCLE",
+    "CALENDAR_HALF_YEAR",
+    "CUSTOM_SIX_MONTH_CYCLE",
+    "CALENDAR_YEAR",
+    "FISCAL_YEAR",
+}
+AUDIT_REVIEW_SCHEDULE_RUN_TIMINGS = {"FIRST_DAY_AFTER_PERIOD_END", "CUSTOM_RUN_DAY"}
 AUDIT_REVIEW_SCHEDULE_RUN_STATUS_STARTED = "STARTED"
 AUDIT_REVIEW_SCHEDULE_RUN_STATUS_COMPLETED = "COMPLETED"
 AUDIT_REVIEW_SCHEDULE_RUN_STATUS_FAILED = "FAILED"
@@ -61,6 +73,7 @@ AUDIT_REVIEW_AI_SUMMARY_STATUSES = {
 }
 AUDIT_REVIEW_AI_SUMMARY_STYLES = {"executive", "reviewer", "stakeholder", "technical", "brief"}
 FIXED_TIMEZONE_FALLBACKS: dict[str, tzinfo] = {
+    "UTC": UTC,
     "Asia/Kolkata": timezone(timedelta(hours=5, minutes=30), "Asia/Kolkata"),
     "Asia/Calcutta": timezone(timedelta(hours=5, minutes=30), "Asia/Calcutta"),
 }
@@ -144,8 +157,8 @@ class AuditReviewJobCreateRequest(BaseModel):
 
     @model_validator(mode="after")
     def end_must_be_after_start(self) -> "AuditReviewJobCreateRequest":
-        if self.review_end_dt <= self.review_start_dt:
-            raise ValueError("review_end_dt must be after review_start_dt")
+        if self.review_end_dt < self.review_start_dt:
+            raise ValueError("review_start_dt must be before or equal to review_end_dt")
         return self
 
 
@@ -261,12 +274,14 @@ class AuditReviewAnalyzeResponse(BaseModel):
 
 
 class AuditReviewReportSubmitReviewRequest(BaseModel):
-    submitted_by: str = Field(min_length=1, max_length=150)
+    submitted_by: str | None = Field(default=None, min_length=1, max_length=150)
     submission_notes: str | None = Field(default=None, max_length=2000)
 
     @field_validator("submitted_by")
     @classmethod
-    def submitted_by_must_not_be_empty(cls, value: str) -> str:
+    def submitted_by_must_not_be_empty(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
         cleaned = value.strip()
         if not cleaned:
             raise ValueError("submitted_by must not be empty")
@@ -278,13 +293,45 @@ class AuditReviewReportSubmitReviewRequest(BaseModel):
         return _strip_optional(value)
 
 
+class AuditReviewReportESignatureRequest(BaseModel):
+    user_email: str = Field(min_length=1, max_length=150)
+    current_password: str = Field(min_length=1, max_length=100)
+    signature_meaning: str = Field(
+        default="Electronic approval of the audit review report",
+        min_length=1,
+        max_length=250,
+    )
+    confirmed: bool = False
+
+    @field_validator("user_email", "current_password")
+    @classmethod
+    def credential_must_not_be_empty(cls, value: str) -> str:
+        cleaned = value.strip()
+        if not cleaned:
+            raise ValueError("value must not be empty")
+        return cleaned
+
+    @field_validator("signature_meaning")
+    @classmethod
+    def strings_must_not_be_empty(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        cleaned = value.strip()
+        if not cleaned:
+            raise ValueError("value must not be empty")
+        return cleaned
+
+
 class AuditReviewReportReviewDecisionRequest(BaseModel):
-    reviewed_by: str = Field(min_length=1, max_length=150)
+    reviewed_by: str | None = Field(default=None, min_length=1, max_length=150)
     reviewer_comments: str = Field(min_length=1, max_length=4000)
+    e_signature: AuditReviewReportESignatureRequest | None = None
 
     @field_validator("reviewed_by", "reviewer_comments")
     @classmethod
-    def strings_must_not_be_empty(cls, value: str) -> str:
+    def strings_must_not_be_empty(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
         cleaned = value.strip()
         if not cleaned:
             raise ValueError("value must not be empty")
@@ -349,12 +396,27 @@ class AuditReviewReportGenerateResponse(BaseModel):
     overall_score: int
     rating: str
     report_summary: dict[str, Any]
+    review_type: str | None = None
+    trigger_source: str | None = None
+    schedule_id: uuid.UUID | None = None
+    schedule_run_id: uuid.UUID | None = None
+    workflow_metadata_json: dict[str, Any] | None = None
+    workflow_metadata: dict[str, Any] = Field(default_factory=dict)
     submitted_by: str | None = None
     submitted_dt: datetime | None = None
     reviewed_by: str | None = None
     reviewed_dt: datetime | None = None
     reviewer_comments: str | None = None
     approval_decision_json: dict[str, Any] | None = None
+    is_e_signed: bool = False
+    e_signed_at: datetime | None = None
+    e_signed_by_user_id: uuid.UUID | None = None
+    is_locked: bool = False
+    locked_at: datetime | None = None
+    locked_by_user_id: uuid.UUID | None = None
+    final_pdf_path: str | None = None
+    final_pdf_hash: str | None = None
+    report_version: str | None = None
 
 
 class AuditReviewReportListItem(BaseModel):
@@ -365,12 +427,27 @@ class AuditReviewReportListItem(BaseModel):
     overall_score: int | None = None
     rating: str | None = None
     report_summary: dict[str, Any]
+    review_type: str | None = None
+    trigger_source: str | None = None
+    schedule_id: uuid.UUID | None = None
+    schedule_run_id: uuid.UUID | None = None
+    workflow_metadata_json: dict[str, Any] | None = None
+    workflow_metadata: dict[str, Any] = Field(default_factory=dict)
     submitted_by: str | None = None
     submitted_dt: datetime | None = None
     reviewed_by: str | None = None
     reviewed_dt: datetime | None = None
     reviewer_comments: str | None = None
     approval_decision_json: dict[str, Any] | None = None
+    is_e_signed: bool = False
+    e_signed_at: datetime | None = None
+    e_signed_by_user_id: uuid.UUID | None = None
+    is_locked: bool = False
+    locked_at: datetime | None = None
+    locked_by_user_id: uuid.UUID | None = None
+    final_pdf_path: str | None = None
+    final_pdf_hash: str | None = None
+    report_version: str | None = None
     created_dt: datetime
     modified_dt: datetime | None = None
 
@@ -385,24 +462,41 @@ class AuditReviewReportDetailResponse(BaseModel):
     report_summary: dict[str, Any]
     report_json: dict[str, Any]
     report_markdown: str
+    review_type: str | None = None
+    trigger_source: str | None = None
+    schedule_id: uuid.UUID | None = None
+    schedule_run_id: uuid.UUID | None = None
+    workflow_metadata_json: dict[str, Any] | None = None
+    workflow_metadata: dict[str, Any] = Field(default_factory=dict)
     submitted_by: str | None = None
     submitted_dt: datetime | None = None
     reviewed_by: str | None = None
     reviewed_dt: datetime | None = None
     reviewer_comments: str | None = None
     approval_decision_json: dict[str, Any] | None = None
+    is_e_signed: bool = False
+    e_signed_at: datetime | None = None
+    e_signed_by_user_id: uuid.UUID | None = None
+    is_locked: bool = False
+    locked_at: datetime | None = None
+    locked_by_user_id: uuid.UUID | None = None
+    final_pdf_path: str | None = None
+    final_pdf_hash: str | None = None
+    report_version: str | None = None
     created_dt: datetime
     modified_dt: datetime | None = None
 
 
 class AuditReviewAiSummaryGenerateRequest(BaseModel):
-    requested_by: str = Field(min_length=1, max_length=150)
+    requested_by: str | None = Field(default=None, min_length=1, max_length=150)
     summary_style: str = Field(default="executive", min_length=1, max_length=50)
     include_capa_recommendations: bool = True
 
     @field_validator("requested_by")
     @classmethod
-    def requested_by_must_not_be_empty(cls, value: str) -> str:
+    def requested_by_must_not_be_empty(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
         cleaned = value.strip()
         if not cleaned:
             raise ValueError("requested_by must not be empty")
@@ -478,7 +572,7 @@ class AuditTrailRecordResponse(BaseModel):
 class AuditReviewScheduleUpsertRequest(BaseModel):
     enabled: bool = True
     audit_trail_type: str = Field(default=DEFAULT_AUDIT_TRAIL_TYPE, min_length=1, max_length=100)
-    review_scope: str | None = Field(default=None, max_length=50)
+    review_scope: str | None = Field(default="FULL_GXP", max_length=50)
     selected_audit_trail_types: list[str] | None = Field(default=None, max_length=5)
     veeva_instance_name: str | None = Field(default=None, max_length=150)
     veeva_app_name: str | None = Field(default=None, max_length=150)
@@ -486,6 +580,22 @@ class AuditReviewScheduleUpsertRequest(BaseModel):
     frequency: str = Field(default="MONTHLY", min_length=1, max_length=30)
     review_window_days: int | None = Field(default=None, ge=1, le=366)
     next_run_dt: datetime | None = None
+    schedule_start_dt: datetime | None = None
+    schedule_end_dt: datetime | None = None
+    end_condition: str | None = Field(default="NO_END_DATE", max_length=30)
+    end_after_runs: int | None = Field(default=None, ge=1, le=10000)
+    run_time: str | None = Field(default=None, min_length=5, max_length=5)
+    day_of_week: int | None = Field(default=None, ge=0, le=6)
+    day_of_month: int | None = Field(default=None, ge=1, le=31)
+    use_last_day_of_month: bool | None = None
+    cycle_type: str | None = Field(default=None, max_length=50)
+    run_timing: str | None = Field(default=None, max_length=50)
+    run_month: int | None = Field(default=None, ge=1, le=12)
+    custom_cycle_start_month: int | None = Field(default=None, ge=1, le=12)
+    fiscal_year_start_month: int | None = Field(default=None, ge=1, le=12)
+    audit_retrieval_mode: str | None = Field(default=None, max_length=40)
+    custom_audit_start_dt: datetime | None = None
+    custom_audit_end_dt: datetime | None = None
     timezone: str = Field(default="Asia/Kolkata", min_length=1, max_length=100)
     business_start_hour: int | None = Field(default=None, ge=0, le=23)
     business_end_hour: int | None = Field(default=None, ge=1, le=24)
@@ -522,21 +632,85 @@ class AuditReviewScheduleUpsertRequest(BaseModel):
     def validate_frequency(cls, value: str) -> str:
         cleaned = value.strip().upper()
         if cleaned not in AUDIT_REVIEW_SCHEDULE_FREQUENCIES:
-            raise ValueError("frequency must be DAILY, WEEKLY, MONTHLY, or QUARTERLY")
+            raise ValueError("frequency must be DAILY, WEEKLY, MONTHLY, QUARTERLY, HALF_YEARLY, or ANNUAL")
         return cleaned
+
+    @field_validator("end_condition")
+    @classmethod
+    def validate_end_condition(cls, value: str | None) -> str | None:
+        cleaned = _strip_optional(value)
+        if cleaned is None:
+            return None
+        normalized = cleaned.upper()
+        if normalized not in AUDIT_REVIEW_SCHEDULE_END_CONDITIONS:
+            raise ValueError("end_condition must be NO_END_DATE, END_ON_DATE, or END_AFTER_RUNS")
+        return normalized
+
+    @field_validator("cycle_type")
+    @classmethod
+    def validate_cycle_type(cls, value: str | None) -> str | None:
+        cleaned = _strip_optional(value)
+        if cleaned is None:
+            return None
+        normalized = cleaned.upper()
+        if normalized not in AUDIT_REVIEW_SCHEDULE_CYCLE_TYPES:
+            raise ValueError("cycle_type is not supported")
+        return normalized
+
+    @field_validator("run_timing")
+    @classmethod
+    def validate_run_timing(cls, value: str | None) -> str | None:
+        cleaned = _strip_optional(value)
+        if cleaned is None:
+            return None
+        normalized = cleaned.upper()
+        if normalized not in AUDIT_REVIEW_SCHEDULE_RUN_TIMINGS:
+            raise ValueError("run_timing must be FIRST_DAY_AFTER_PERIOD_END or CUSTOM_RUN_DAY")
+        return normalized
+
+    @field_validator("audit_retrieval_mode")
+    @classmethod
+    def validate_audit_retrieval_mode(cls, value: str | None) -> str | None:
+        cleaned = _strip_optional(value)
+        if cleaned is None:
+            return None
+        normalized = cleaned.upper()
+        if normalized == "AUTOMATIC_COMPLETED_PERIOD":
+            return "AUTO"
+        if normalized not in AUDIT_REVIEW_RETRIEVAL_MODES:
+            raise ValueError("audit_retrieval_mode must be AUTO, AUTOMATIC_COMPLETED_PERIOD, SINCE_LAST_SUCCESSFUL, or CUSTOM")
+        return normalized
+
+    @field_validator("run_time")
+    @classmethod
+    def validate_run_time(cls, value: str | None) -> str | None:
+        cleaned = _strip_optional(value)
+        if cleaned is None:
+            return None
+        parts = cleaned.split(":")
+        if len(parts) != 2:
+            raise ValueError("run_time must use HH:mm format")
+        try:
+            hour = int(parts[0])
+            minute = int(parts[1])
+        except ValueError as exc:
+            raise ValueError("run_time must use HH:mm format") from exc
+        if hour < 0 or hour > 23 or minute < 0 or minute > 59:
+            raise ValueError("run_time must use HH:mm format")
+        return f"{hour:02d}:{minute:02d}"
 
     @field_validator("timezone")
     @classmethod
     def validate_timezone(cls, value: str) -> str:
         return _validate_timezone_name(value)
 
-    @field_validator("next_run_dt")
+    @field_validator("next_run_dt", "schedule_start_dt", "schedule_end_dt", "custom_audit_start_dt", "custom_audit_end_dt")
     @classmethod
     def next_run_must_be_timezone_aware(cls, value: datetime | None) -> datetime | None:
         if value is None:
             return None
         if value.tzinfo is None or value.tzinfo.utcoffset(value) is None:
-            raise ValueError("next_run_dt must include timezone, for example 2026-05-01T00:00:00Z")
+            raise ValueError("datetime must include timezone, for example 2026-05-01T00:00:00Z")
         return value.astimezone(UTC)
 
     @field_validator("veeva_instance_name", "veeva_app_name", "vault_dns", "created_by")
@@ -549,6 +723,23 @@ class AuditReviewScheduleUpsertRequest(BaseModel):
         if self.business_start_hour is not None and self.business_end_hour is not None:
             if self.business_end_hour <= self.business_start_hour:
                 raise ValueError("business_end_hour must be after business_start_hour")
+        if self.frequency == "DAILY" and self.audit_retrieval_mode != "CUSTOM":
+            self.audit_retrieval_mode = "AUTO"
+        if self.frequency == "QUARTERLY":
+            self.audit_retrieval_mode = "AUTO"
+            self.custom_audit_start_dt = None
+            self.custom_audit_end_dt = None
+            self.end_condition = "END_ON_DATE" if self.schedule_end_dt is not None else "NO_END_DATE"
+            self.end_after_runs = None
+        if self.end_condition == "END_ON_DATE":
+            if self.schedule_start_dt is not None and self.schedule_end_dt is not None:
+                if self.schedule_end_dt < self.schedule_start_dt:
+                    raise ValueError("schedule_end_dt must be on or after schedule_start_dt")
+        if self.audit_retrieval_mode == "CUSTOM":
+            if self.custom_audit_start_dt is None or self.custom_audit_end_dt is None:
+                raise ValueError("custom_audit_start_dt and custom_audit_end_dt are required for CUSTOM audit retrieval mode")
+            if self.custom_audit_end_dt < self.custom_audit_start_dt:
+                raise ValueError("custom_audit_start_dt must be before or equal to custom_audit_end_dt")
         return self
 
 
@@ -563,6 +754,22 @@ class AuditReviewSchedulePatchRequest(BaseModel):
     frequency: str | None = Field(default=None, min_length=1, max_length=30)
     review_window_days: int | None = Field(default=None, ge=1, le=366)
     next_run_dt: datetime | None = None
+    schedule_start_dt: datetime | None = None
+    schedule_end_dt: datetime | None = None
+    end_condition: str | None = Field(default=None, max_length=30)
+    end_after_runs: int | None = Field(default=None, ge=1, le=10000)
+    run_time: str | None = Field(default=None, min_length=5, max_length=5)
+    day_of_week: int | None = Field(default=None, ge=0, le=6)
+    day_of_month: int | None = Field(default=None, ge=1, le=31)
+    use_last_day_of_month: bool | None = None
+    cycle_type: str | None = Field(default=None, max_length=50)
+    run_timing: str | None = Field(default=None, max_length=50)
+    run_month: int | None = Field(default=None, ge=1, le=12)
+    custom_cycle_start_month: int | None = Field(default=None, ge=1, le=12)
+    fiscal_year_start_month: int | None = Field(default=None, ge=1, le=12)
+    audit_retrieval_mode: str | None = Field(default=None, max_length=40)
+    custom_audit_start_dt: datetime | None = None
+    custom_audit_end_dt: datetime | None = None
     timezone: str | None = Field(default=None, min_length=1, max_length=100)
     business_start_hour: int | None = Field(default=None, ge=0, le=23)
     business_end_hour: int | None = Field(default=None, ge=1, le=24)
@@ -603,8 +810,72 @@ class AuditReviewSchedulePatchRequest(BaseModel):
             return None
         cleaned = value.strip().upper()
         if cleaned not in AUDIT_REVIEW_SCHEDULE_FREQUENCIES:
-            raise ValueError("frequency must be DAILY, WEEKLY, MONTHLY, or QUARTERLY")
+            raise ValueError("frequency must be DAILY, WEEKLY, MONTHLY, QUARTERLY, HALF_YEARLY, or ANNUAL")
         return cleaned
+
+    @field_validator("end_condition")
+    @classmethod
+    def validate_patch_end_condition(cls, value: str | None) -> str | None:
+        cleaned = _strip_optional(value)
+        if cleaned is None:
+            return None
+        normalized = cleaned.upper()
+        if normalized not in AUDIT_REVIEW_SCHEDULE_END_CONDITIONS:
+            raise ValueError("end_condition must be NO_END_DATE, END_ON_DATE, or END_AFTER_RUNS")
+        return normalized
+
+    @field_validator("cycle_type")
+    @classmethod
+    def validate_patch_cycle_type(cls, value: str | None) -> str | None:
+        cleaned = _strip_optional(value)
+        if cleaned is None:
+            return None
+        normalized = cleaned.upper()
+        if normalized not in AUDIT_REVIEW_SCHEDULE_CYCLE_TYPES:
+            raise ValueError("cycle_type is not supported")
+        return normalized
+
+    @field_validator("run_timing")
+    @classmethod
+    def validate_patch_run_timing(cls, value: str | None) -> str | None:
+        cleaned = _strip_optional(value)
+        if cleaned is None:
+            return None
+        normalized = cleaned.upper()
+        if normalized not in AUDIT_REVIEW_SCHEDULE_RUN_TIMINGS:
+            raise ValueError("run_timing must be FIRST_DAY_AFTER_PERIOD_END or CUSTOM_RUN_DAY")
+        return normalized
+
+    @field_validator("audit_retrieval_mode")
+    @classmethod
+    def validate_patch_audit_retrieval_mode(cls, value: str | None) -> str | None:
+        cleaned = _strip_optional(value)
+        if cleaned is None:
+            return None
+        normalized = cleaned.upper()
+        if normalized == "AUTOMATIC_COMPLETED_PERIOD":
+            return "AUTO"
+        if normalized not in AUDIT_REVIEW_RETRIEVAL_MODES:
+            raise ValueError("audit_retrieval_mode must be AUTO, AUTOMATIC_COMPLETED_PERIOD, SINCE_LAST_SUCCESSFUL, or CUSTOM")
+        return normalized
+
+    @field_validator("run_time")
+    @classmethod
+    def validate_patch_run_time(cls, value: str | None) -> str | None:
+        cleaned = _strip_optional(value)
+        if cleaned is None:
+            return None
+        parts = cleaned.split(":")
+        if len(parts) != 2:
+            raise ValueError("run_time must use HH:mm format")
+        try:
+            hour = int(parts[0])
+            minute = int(parts[1])
+        except ValueError as exc:
+            raise ValueError("run_time must use HH:mm format") from exc
+        if hour < 0 or hour > 23 or minute < 0 or minute > 59:
+            raise ValueError("run_time must use HH:mm format")
+        return f"{hour:02d}:{minute:02d}"
 
     @field_validator("timezone")
     @classmethod
@@ -613,13 +884,13 @@ class AuditReviewSchedulePatchRequest(BaseModel):
             return None
         return _validate_timezone_name(value)
 
-    @field_validator("next_run_dt")
+    @field_validator("next_run_dt", "schedule_start_dt", "schedule_end_dt", "custom_audit_start_dt", "custom_audit_end_dt")
     @classmethod
     def patch_next_run_must_be_timezone_aware(cls, value: datetime | None) -> datetime | None:
         if value is None:
             return None
         if value.tzinfo is None or value.tzinfo.utcoffset(value) is None:
-            raise ValueError("next_run_dt must include timezone, for example 2026-05-01T00:00:00Z")
+            raise ValueError("datetime must include timezone, for example 2026-05-01T00:00:00Z")
         return value.astimezone(UTC)
 
     @field_validator("veeva_instance_name", "veeva_app_name", "vault_dns", "modified_by")
@@ -632,6 +903,20 @@ class AuditReviewSchedulePatchRequest(BaseModel):
         if self.business_start_hour is not None and self.business_end_hour is not None:
             if self.business_end_hour <= self.business_start_hour:
                 raise ValueError("business_end_hour must be after business_start_hour")
+        if self.frequency == "DAILY" and self.audit_retrieval_mode not in {None, "CUSTOM"}:
+            self.audit_retrieval_mode = "AUTO"
+        if self.frequency == "QUARTERLY":
+            self.audit_retrieval_mode = "AUTO"
+            self.custom_audit_start_dt = None
+            self.custom_audit_end_dt = None
+            self.end_condition = "END_ON_DATE" if self.schedule_end_dt is not None else "NO_END_DATE"
+            self.end_after_runs = None
+        if self.schedule_start_dt is not None and self.schedule_end_dt is not None:
+            if self.schedule_end_dt < self.schedule_start_dt:
+                raise ValueError("schedule_end_dt must be on or after schedule_start_dt")
+        if self.custom_audit_start_dt is not None and self.custom_audit_end_dt is not None:
+            if self.custom_audit_end_dt < self.custom_audit_start_dt:
+                raise ValueError("custom_audit_start_dt must be before or equal to custom_audit_end_dt")
         return self
 
 
@@ -648,6 +933,22 @@ class AuditReviewScheduleResponse(BaseModel):
     frequency: str
     review_window_days: int | None = None
     next_run_dt: datetime
+    schedule_start_dt: datetime | None = None
+    schedule_end_dt: datetime | None = None
+    end_condition: str | None = None
+    end_after_runs: int | None = None
+    run_time: str | None = None
+    day_of_week: int | None = None
+    day_of_month: int | None = None
+    use_last_day_of_month: bool | None = None
+    cycle_type: str | None = None
+    run_timing: str | None = None
+    run_month: int | None = None
+    custom_cycle_start_month: int | None = None
+    fiscal_year_start_month: int | None = None
+    audit_retrieval_mode: str | None = None
+    custom_audit_start_dt: datetime | None = None
+    custom_audit_end_dt: datetime | None = None
     last_run_dt: datetime | None = None
     last_job_id: uuid.UUID | None = None
     timezone: str
@@ -707,11 +1008,13 @@ class PrepareNotificationsRequest(BaseModel):
 
 
 class SendNotificationRequest(BaseModel):
-    sent_by: str = Field(min_length=1, max_length=150)
+    sent_by: str | None = Field(default=None, min_length=1, max_length=150)
 
     @field_validator("sent_by")
     @classmethod
-    def sent_by_must_not_be_empty(cls, value: str) -> str:
+    def sent_by_must_not_be_empty(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
         cleaned = value.strip()
         if not cleaned:
             raise ValueError("sent_by must not be empty")
@@ -719,12 +1022,22 @@ class SendNotificationRequest(BaseModel):
 
 
 class DismissNotificationRequest(BaseModel):
-    dismissed_by: str = Field(min_length=1, max_length=150)
+    dismissed_by: str | None = Field(default=None, min_length=1, max_length=150)
     reason: str = Field(min_length=1, max_length=1000)
 
-    @field_validator("dismissed_by", "reason")
+    @field_validator("dismissed_by")
     @classmethod
-    def dismiss_fields_must_not_be_empty(cls, value: str) -> str:
+    def dismissed_by_must_not_be_empty(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        cleaned = value.strip()
+        if not cleaned:
+            raise ValueError("dismissed_by must not be empty")
+        return cleaned
+
+    @field_validator("reason")
+    @classmethod
+    def reason_must_not_be_empty(cls, value: str) -> str:
         cleaned = value.strip()
         if not cleaned:
             raise ValueError("value must not be empty")

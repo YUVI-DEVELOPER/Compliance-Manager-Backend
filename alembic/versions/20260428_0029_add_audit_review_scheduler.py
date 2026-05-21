@@ -47,7 +47,7 @@ def upgrade() -> None:
         sa.Column("modified_by", sa.String(length=150), nullable=True),
         sa.Column("modified_dt", sa.DateTime(timezone=True), nullable=True),
         sa.CheckConstraint(
-            "frequency IN ('DAILY', 'WEEKLY', 'MONTHLY', 'QUARTERLY')",
+            "frequency IN ('DAILY', 'WEEKLY', 'MONTHLY', 'QUARTERLY', 'HALF_YEARLY', 'ANNUAL')",
             name="chk_audit_review_schedule_frequency",
         ),
         sa.CheckConstraint(
